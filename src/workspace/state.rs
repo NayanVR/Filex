@@ -615,3 +615,281 @@ impl TabSnapshot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Pure-logic tests for the Magic review state: app-data detection,
+    //! the grouped layout, and how checkboxes survive a re-plan. Paths
+    //! are relative so they read the same on every OS. More scenarios
+    //! (status text, targets plans) live in `workspace::magic_ui_tests`.
+
+    use super::*;
+    use filex::magic::{Action, Command, Destination, Plan, PlanError, Verb};
+
+    fn mv(from: &str, to: &str) -> FileOp {
+        FileOp::Move {
+            from: PathBuf::from(from),
+            to: PathBuf::from(to),
+        }
+    }
+
+    fn cp(from: &str, to: &str) -> FileOp {
+        FileOp::Copy {
+            from: PathBuf::from(from),
+            to: PathBuf::from(to),
+        }
+    }
+
+    fn delete(path: &str) -> FileOp {
+        FileOp::Delete {
+            path: PathBuf::from(path),
+        }
+    }
+
+    fn plan(ops: Vec<FileOp>) -> Plan {
+        Plan {
+            verb: Verb::Delete,
+            ops,
+            skipped: 0,
+            creates: Vec::new(),
+            conflicts: 0,
+            targets: Vec::new(),
+            archive: None,
+        }
+    }
+
+    /// A command with no parse behind it; `within` is the only field the
+    /// state reads (the app-data guard).
+    fn command(within: Option<&str>) -> Command {
+        Command {
+            verb: Verb::Delete,
+            selection: filex::magic::Selection {
+                source: "screenshots".into(),
+                text: "screenshots".into(),
+                filters: Vec::new(),
+                within: within.map(|name| Destination {
+                    name: name.into(),
+                    create: false,
+                }),
+                picked: false,
+            },
+            action: Action::Delete,
+        }
+    }
+
+    fn fresh(within: Option<&str>) -> MagicState {
+        MagicState::new("delete screenshots", command(within))
+    }
+
+    fn layout(ops: Vec<FileOp>) -> PlanLayout {
+        let mut layout = PlanLayout::default();
+        layout.rebuild(&plan(ops));
+        layout
+    }
+
+    fn folders(layout: &PlanLayout) -> Vec<&Path> {
+        layout.groups.iter().map(|(f, _)| f.as_path()).collect()
+    }
+
+    #[test]
+    fn app_data_is_a_dot_folder_or_an_app_bundle_anywhere_in_the_path() {
+        assert!(is_app_data(Path::new("home/u/.cache/x")));
+        assert!(is_app_data(Path::new(".hidden/x")));
+        assert!(is_app_data(Path::new("Applications/Foo.app/Contents")));
+        assert!(!is_app_data(Path::new("home/u/Documents")));
+        // Callers pass folders: a dot inside a name is not a dot folder,
+        // and ".app" must end the component to mean a bundle.
+        assert!(!is_app_data(Path::new("home/u/report.v2")));
+        assert!(!is_app_data(Path::new("home/u/apps/Foo.application")));
+        // `.` and `..` are not Normal components.
+        assert!(!is_app_data(Path::new("./docs/../docs")));
+        assert!(!is_app_data(Path::new("")));
+    }
+
+    #[test]
+    fn groups_follow_path_order_with_renames_first_and_app_data_last() {
+        let layout = layout(vec![
+            delete("b/1"),
+            delete("a/.cache/2"),
+            delete("a/3"),
+            delete("c/4"),
+        ]);
+        assert_eq!(
+            folders(&layout),
+            [
+                Path::new("a"),
+                Path::new("b"),
+                Path::new("c"),
+                Path::new("a/.cache")
+            ]
+        );
+        assert_eq!(layout.hidden, [1]);
+
+        // A folder holding a renamed row leads, and that row leads it.
+        let layout = self::layout(vec![
+            mv("a/x", "dest/x"),
+            mv("b/y", "dest/y"),
+            mv("b/z", "dest/z 2"),
+        ]);
+        assert_eq!(folders(&layout), [Path::new("b"), Path::new("a")]);
+        assert_eq!(layout.groups[0].1, [2, 1]);
+        assert!(layout.renames);
+        assert_eq!(layout.dest.as_deref(), Some(Path::new("dest")));
+    }
+
+    #[test]
+    fn a_renamed_row_in_app_data_still_sorts_after_user_folders() {
+        let layout = layout(vec![mv("a/x", "d/x"), mv(".cache/y", "d/y 2")]);
+        assert_eq!(folders(&layout), [Path::new("a"), Path::new(".cache")]);
+        assert_eq!(layout.hidden, [1]);
+    }
+
+    #[test]
+    fn a_shared_destination_needs_every_op_to_land_in_one_folder() {
+        let copies = layout(vec![cp("a/x", "d/x"), cp("b/y", "d/y")]);
+        assert_eq!(copies.dest.as_deref(), Some(Path::new("d")));
+        assert!(!copies.renames);
+
+        // A delete mixed in goes nowhere, so there is no one folder.
+        let mixed = layout(vec![mv("a/x", "d/x"), delete("a/y")]);
+        assert_eq!(mixed.dest, None);
+
+        let empty = layout(Vec::new());
+        assert_eq!(empty.dest, None);
+        assert!(empty.groups.is_empty() && empty.lines.is_empty());
+    }
+
+    #[test]
+    fn collapsing_hides_one_groups_rows_and_ignores_bad_indices() {
+        use PlanLine::{Group, Op};
+        let mut layout = layout(vec![delete("a/1"), delete("b/2"), delete("b/3")]);
+        assert_eq!(layout.lines, [Group(0), Op(0), Group(1), Op(1), Op(2)]);
+        layout.toggle_collapsed(0);
+        assert_eq!(layout.lines, [Group(0), Group(1), Op(1), Op(2)]);
+        layout.toggle_collapsed(7);
+        assert_eq!(layout.lines, [Group(0), Group(1), Op(1), Op(2)]);
+        layout.toggle_collapsed(0);
+        assert_eq!(layout.lines, [Group(0), Op(0), Group(1), Op(1), Op(2)]);
+    }
+
+    #[test]
+    fn a_collapse_for_a_folder_the_new_plan_lacks_is_dropped() {
+        let mut layout = layout(vec![delete("a/1"), delete("b/2")]);
+        layout.toggle_collapsed(0);
+        layout.toggle_collapsed(1);
+        layout.rebuild(&plan(vec![delete("b/2"), delete("c/3")]));
+        assert_eq!(layout.collapsed.len(), 1);
+        assert!(layout.collapsed.contains(Path::new("b")));
+        use PlanLine::{Group, Op};
+        assert_eq!(layout.lines, [Group(0), Group(1), Op(1)]);
+    }
+
+    #[test]
+    fn a_collapsed_single_folder_plan_still_shows_its_rows() {
+        // One group has no header to fold, so a remembered collapse for
+        // it must not swallow the whole list.
+        let mut layout = layout(vec![delete("a/1"), delete("b/2")]);
+        layout.toggle_collapsed(0);
+        layout.rebuild(&plan(vec![delete("a/1"), delete("a/3")]));
+        assert_eq!(layout.lines, [PlanLine::Op(0), PlanLine::Op(1)]);
+    }
+
+    #[test]
+    fn an_unguarded_first_plan_leaves_app_data_unchecked() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![delete("a/1"), delete(".cache/2")])));
+        assert_eq!(state.checked, [true, false]);
+        assert!(!state.loading);
+        assert_eq!(state.selected_ops(), [delete("a/1")]);
+    }
+
+    #[test]
+    fn a_named_folder_or_a_local_plan_checks_app_data_too() {
+        let mut within = fresh(Some("emulator"));
+        within.install_plan(Ok(plan(vec![delete("a/1"), delete(".cache/2")])));
+        assert_eq!(within.checked, [true, true]);
+
+        let mut local = fresh(None);
+        local.local = true;
+        local.install_plan(Ok(plan(vec![delete("a/1"), delete(".cache/2")])));
+        assert_eq!(local.checked, [true, true]);
+    }
+
+    #[test]
+    fn a_replan_keeps_choices_only_for_rows_that_do_the_same_thing() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![mv("a/1", "d/1"), mv("a/2", "d/2")])));
+        state.checked[0] = false;
+        // Identical plan: the manual uncheck survives.
+        state.install_plan(Ok(plan(vec![mv("a/1", "d/1"), mv("a/2", "d/2")])));
+        assert_eq!(state.checked, [false, true]);
+        // Same sources, but row 2 now lands elsewhere: it is a different
+        // op, so it doesn't inherit the old tick. Rows new to a re-plan
+        // start unchecked rather than slipping into a reviewed batch.
+        state.install_plan(Ok(plan(vec![mv("a/1", "d/1"), mv("a/2", "e/2")])));
+        assert_eq!(state.checked, [false, false]);
+    }
+
+    #[test]
+    fn a_failed_plan_clears_the_checks_and_the_layout() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![delete("a/1"), delete("b/2")])));
+        state.error = Some("stale".into());
+        state.install_plan(Err(PlanError::NoMatches));
+        assert!(state.checked.is_empty());
+        assert!(state.layout.groups.is_empty() && state.layout.lines.is_empty());
+        assert_eq!(state.error, None);
+        assert_eq!(state.selection_count(), 0);
+        assert!(state.selected_ops().is_empty());
+        // After an error the next good plan is a first plan again.
+        state.install_plan(Ok(plan(vec![delete("a/1"), delete(".git/2")])));
+        assert_eq!(state.checked, [true, false]);
+    }
+
+    #[test]
+    fn group_toggles_and_counts_stay_in_range() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![delete("a/1"), delete("a/2"), delete("b/3")])));
+        assert_eq!(state.group_count(9), (0, 0));
+        let before = state.checked.clone();
+        state.toggle_group(9);
+        assert_eq!(state.checked, before);
+
+        // Partially checked → all; all → none.
+        state.checked = vec![false, true, true];
+        state.toggle_group(0);
+        assert_eq!(state.checked, [true, true, true]);
+        state.toggle_group(0);
+        assert_eq!(state.checked, [false, false, true]);
+
+        // Extra flags past the plan don't count as selected rows.
+        state.checked.extend([true, true]);
+        assert_eq!(state.selection_count(), 1);
+    }
+
+    #[test]
+    fn set_hidden_touches_only_app_data_rows() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![
+            delete("a/1"),
+            delete(".cache/2"),
+            delete("Foo.app/3"),
+        ])));
+        assert_eq!(state.checked, [true, false, false]);
+        state.set_hidden(true);
+        assert_eq!(state.checked, [true, true, true]);
+        state.checked[0] = false;
+        state.set_hidden(false);
+        assert_eq!(state.checked, [false, false, false]);
+    }
+
+    #[test]
+    fn nothing_is_selected_while_a_refresh_is_loading() {
+        let mut state = fresh(None);
+        state.install_plan(Ok(plan(vec![delete("a/1")])));
+        assert_eq!(state.selected_ops(), [delete("a/1")]);
+        state.loading = true;
+        assert!(state.selected_ops().is_empty());
+        assert!(state.selected_targets().is_empty());
+    }
+}
