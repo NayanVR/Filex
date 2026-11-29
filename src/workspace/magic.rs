@@ -425,11 +425,17 @@ impl Workspace {
                 target: Some(Ok((path, is_dir))),
             }) => {
                 self.leave_magic(cx);
+                self.end_search_session(ev::SearchOutcome::MagicGo, None);
+                fa::track(ev::MagicInstant {
+                    kind: ev::MagicInstantKind::Go,
+                    command: None,
+                    new_tab: Some(go.new_tab),
+                });
                 if is_dir {
                     if go.new_tab {
                         self.open_tab(path, cx);
                     } else {
-                        self.navigate(path, cx);
+                        self.navigate(path, NavVia::Magic, cx);
                     }
                 } else {
                     self.open_target(path, false, false, cx);
@@ -548,6 +554,12 @@ impl Workspace {
     ) {
         self.leave_magic(cx);
         window.focus(&self.focus_handle, cx);
+        self.end_search_session(ev::SearchOutcome::MagicCommand, None);
+        fa::track(ev::MagicInstant {
+            kind: ev::MagicInstantKind::App,
+            command: Some(command.id()),
+            new_tab: None,
+        });
         match command {
             AppCommand::NewTab => {
                 let cwd = self.cwd.clone();
@@ -584,12 +596,12 @@ impl Workspace {
             AppCommand::Connect(address) => self.open_connect(address, None, window, cx),
             AppCommand::Eject(name) => {
                 let drive = self.drives.iter().find(|drive| {
-                    drive.kind == DriveKind::Network && drive.name.eq_ignore_ascii_case(&name)
+                    drive.kind != DriveKind::Fixed && drive.name.eq_ignore_ascii_case(&name)
                 });
                 match drive.map(|drive| drive.path.clone()) {
                     Some(mount) => self.disconnect_drive(mount, cx),
                     None => {
-                        self.notice = Some(format!("No network drive called “{name}”").into());
+                        self.notice = Some(format!("No ejectable drive called “{name}”").into());
                     }
                 }
             }

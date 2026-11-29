@@ -169,17 +169,18 @@ impl Workspace {
         self.show_menu(position, MenuTarget::Favorite { path }, rows, window, cx);
     }
 
-    /// The right-click menu of a network drive (sidebar or This PC).
-    pub(super) fn open_network_drive_menu(
+    /// The right-click menu of a drive (sidebar or This PC).
+    pub(super) fn open_drive_menu(
         &mut self,
         drive: &Drive,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = menu_model::network_drive_menu(drive.name.clone());
-        let target = MenuTarget::NetworkDrive {
+        let rows = menu_model::drive_menu(drive.name.clone(), drive.kind);
+        let target = MenuTarget::Drive {
             path: drive.path.clone(),
+            network: drive.kind == DriveKind::Network,
         };
         self.show_menu(position, target, rows, window, cx);
     }
@@ -529,13 +530,30 @@ impl Workspace {
             } => (Some(path.clone()), *is_dir, *from_search, Some(*ix)),
             MenuTarget::Favorite { path }
             | MenuTarget::FolderIcon { path }
-            | MenuTarget::NetworkDrive { path } => (Some(path.clone()), true, false, None),
+            | MenuTarget::Drive { path, .. } => (Some(path.clone()), true, false, None),
             MenuTarget::Background => (None, true, false, None),
         };
         let app = match (command, &menu.apps) {
             (Command::OpenInApp(n), AppsLookup::Ready(Some(apps))) => apps.get(n).cloned(),
             _ => None,
         };
+        if command != Command::OpenSubmenu {
+            fa::track(ev::ContextMenuUsed {
+                command: command.id(),
+                target: match &menu.target {
+                    MenuTarget::Entry {
+                        from_search: true, ..
+                    } => ev::MenuTarget::SearchResult,
+                    MenuTarget::Entry { .. } => ev::MenuTarget::Entry,
+                    MenuTarget::Favorite { .. } => ev::MenuTarget::Favorite,
+                    MenuTarget::FolderIcon { .. } => ev::MenuTarget::FolderIcon,
+                    MenuTarget::Drive { network: true, .. } => ev::MenuTarget::NetworkDrive,
+                    MenuTarget::Drive { network: false, .. } => ev::MenuTarget::Drive,
+                    MenuTarget::Background => ev::MenuTarget::Background,
+                },
+                selected: self.active_selection().len(),
+            });
+        }
         if let (Command::FolderIcon, Some(path)) = (command, &path) {
             self.open_folder_icon_menu(path.clone(), position, window, cx);
             return;
@@ -773,8 +791,14 @@ impl Workspace {
                             .unwrap_or_default();
                         this.pending_rename = rename.then(|| name.clone());
                         let cwd = this.cwd.clone();
-                        this.load_dir_selecting(&cwd, Some(name), cx);
+                        this.load_dir_selecting(&cwd, Some(name), None, cx);
                     }
+                    analytics::ops_applied(
+                        std::slice::from_ref(&applied),
+                        ev::OpSource::NewFolder,
+                        1,
+                        None,
+                    );
                     this.journal.record(vec![applied]);
                 }
                 Err(err) => {
@@ -845,6 +869,12 @@ impl Workspace {
                     Ok(dest) => {
                         let applied = ops::AppliedOp::Created { path: dest };
                         this.notice = Some(applied.describe().into());
+                        analytics::ops_applied(
+                            std::slice::from_ref(&applied),
+                            ev::OpSource::Compress,
+                            1,
+                            None,
+                        );
                         this.journal.record(vec![applied]);
                     }
                     Err(err) if err.is::<ops::OpCanceled>() => {

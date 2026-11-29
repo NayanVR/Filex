@@ -64,6 +64,45 @@ pub enum Command {
     OpenSubmenu,
 }
 
+impl Command {
+    /// A stable id for the command, without the value it carries (an app
+    /// index, an icon). Used as an analytics label.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Rename => "rename",
+            Self::Share => "share",
+            Self::Delete => "delete",
+            Self::Open => "open",
+            Self::OpenInNewTab => "open_in_new_tab",
+            Self::QuickLook => "quick_look",
+            Self::EditTags => "edit_tags",
+            Self::Reveal => "reveal",
+            Self::AddToFavorites => "add_favorite",
+            Self::RemoveFromFavorites => "remove_favorite",
+            Self::CompressToZip => "compress",
+            Self::CopyAsPath => "copy_as_path",
+            Self::IndexFolder => "index_folder",
+            Self::FolderIcon => "folder_icon_menu",
+            Self::Properties => "properties",
+            Self::Paste => "paste",
+            Self::OpenInTerminal => "open_in_terminal",
+            Self::NewFolder => "new_folder",
+            Self::SetView(_) => "set_view",
+            Self::Zoom(_) => "zoom",
+            Self::SetSort(_) => "set_sort",
+            Self::SetAscending(_) => "set_ascending",
+            Self::OpenInApp(_) => "open_in_app",
+            Self::ChooseOtherApp => "choose_other_app",
+            Self::MoveFavorite(_) => "move_favorite",
+            Self::SetFolderIcon(_) => "set_folder_icon",
+            Self::Disconnect => "disconnect",
+            Self::OpenSubmenu => "open_submenu",
+        }
+    }
+}
+
 /// The submenus a row can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submenu {
@@ -447,24 +486,30 @@ pub fn favorite_menu(heading: String) -> Vec<Row> {
     ]
 }
 
-/// The menu for a network drive in the sidebar or on This PC (FIL-60).
-/// macOS calls disconnecting a share "Eject", like Finder.
-pub fn network_drive_menu(heading: String) -> Vec<Row> {
-    let disconnect = if cfg!(target_os = "macos") {
-        "Eject"
-    } else {
-        "Disconnect"
-    };
-    vec![
+/// The menu for a drive in the sidebar or on This PC: open it, plus
+/// disconnecting a network drive (FIL-60) or ejecting a removable one.
+/// macOS calls both "Eject", like Finder. Windows has no eject for
+/// removable drives yet, so they get only the open rows there.
+pub fn drive_menu(heading: String, kind: crate::drives::DriveKind) -> Vec<Row> {
+    use crate::drives::DriveKind;
+    let mut rows = vec![
         Row::Heading(heading),
         Row::Item(Item::new(Command::Open, "Open").icon("icons/folder.svg")),
-        Row::Separator,
-        Row::Item(
-            Item::new(Command::Disconnect, disconnect)
-                .icon("icons/server.svg")
-                .danger(),
-        ),
-    ]
+        Row::Item(Item::new(Command::OpenInNewTab, "Open in New Tab")),
+    ];
+    let remove = match kind {
+        DriveKind::Network if cfg!(target_os = "macos") => Some(("Eject", "icons/server.svg")),
+        DriveKind::Network => Some(("Disconnect", "icons/server.svg")),
+        DriveKind::Removable if !cfg!(windows) => Some(("Eject", "icons/hard-drive.svg")),
+        _ => None,
+    };
+    if let Some((label, icon)) = remove {
+        rows.push(Row::Separator);
+        rows.push(Row::Item(
+            Item::new(Command::Disconnect, label).icon(icon).danger(),
+        ));
+    }
+    rows
 }
 
 /// The icon choices for one folder, the current one checked.
@@ -988,19 +1033,27 @@ mod tests {
     }
 
     #[test]
-    fn a_network_drive_menu_opens_or_disconnects_it() {
-        let rows = network_drive_menu("Media (nas)".into());
-        assert_eq!(rows[0], Row::Heading("Media (nas)".into()));
-        let commands: Vec<_> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Item(item) => Some((item.command, item.danger)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            commands,
-            [(Command::Open, false), (Command::Disconnect, true)]
-        );
+    fn a_drive_menu_opens_it_and_removes_only_what_can_be_removed() {
+        use crate::drives::DriveKind;
+        let commands = |kind| -> Vec<_> {
+            drive_menu("Media".into(), kind)
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Item(item) => Some((item.command, item.danger)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let open = [(Command::Open, false), (Command::OpenInNewTab, false)];
+        let remove = (Command::Disconnect, true);
+        assert_eq!(drive_menu("Media".into(), DriveKind::Fixed)[0], Row::Heading("Media".into()));
+        assert_eq!(commands(DriveKind::Fixed), open, "the system disk can't be ejected");
+        assert_eq!(commands(DriveKind::Network), [open[0], open[1], remove]);
+        let removable = commands(DriveKind::Removable);
+        if cfg!(windows) {
+            assert_eq!(removable, open);
+        } else {
+            assert_eq!(removable, [open[0], open[1], remove]);
+        }
     }
 }
