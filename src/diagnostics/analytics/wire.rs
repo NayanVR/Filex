@@ -6,6 +6,8 @@
 //! ```text
 //! POST {host}/i/v1/analytics/events
 //! Authorization: Bearer <project api key>
+//! PostHog-Sdk-Info, PostHog-Attempt, PostHog-Request-Id,
+//! PostHog-Request-Timestamp   (required: a request without them is a 400)
 //! { "created_at": RFC3339,
 //!   "batch": [ { "event", "uuid" (v7), "distinct_id", "timestamp",
 //!                "session_id", "options": {"process_person_profile": false},

@@ -65,10 +65,31 @@ impl Transport for Ureq {
             .post(&self.url)
             .set("Authorization", &self.auth)
             .set("Content-Type", "application/json")
+            // Capture v1 400s a request without these four headers.
+            // ponytail: attempt is always 1 (the transport doesn't see
+            // retries); dedup still holds via each event's uuid.
+            .set(
+                "PostHog-Sdk-Info",
+                concat!("filex/", env!("CARGO_PKG_VERSION")),
+            )
+            .set("PostHog-Attempt", "1")
+            .set("PostHog-Request-Id", &wire::uuid_v4(wire::random_bytes()))
+            .set(
+                "PostHog-Request-Timestamp",
+                &wire::timestamp(chrono::Utc::now()),
+            )
             .send_string(&body.to_string());
         match result {
             Ok(_) => PostOutcome::Delivered,
-            Err(ureq::Error::Status(code, _)) => classify(code),
+            Err(ureq::Error::Status(code, response)) => {
+                let outcome = classify(code);
+                if outcome == PostOutcome::Reject {
+                    // A reject drops the batch, so never let it be silent.
+                    let reason = response.into_string().unwrap_or_default();
+                    tracing::warn!(code, reason = %reason.chars().take(300).collect::<String>(), "analytics batch rejected");
+                }
+                outcome
+            }
             Err(ureq::Error::Transport(_)) => PostOutcome::Retry,
         }
     }
@@ -128,6 +149,19 @@ mod tests {
         let has = |h: &str| head.iter().any(|l| l.eq_ignore_ascii_case(h));
         assert!(has("authorization: Bearer phc_test"), "{head:?}");
         assert!(has("content-type: application/json"), "{head:?}");
+        // Regression: capture v1 rejects (400) a request missing any of these.
+        for name in [
+            "posthog-sdk-info:",
+            "posthog-attempt:",
+            "posthog-request-id:",
+            "posthog-request-timestamp:",
+        ] {
+            assert!(
+                head.iter()
+                    .any(|l| l.to_ascii_lowercase().starts_with(name)),
+                "{name} missing: {head:?}"
+            );
+        }
         assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), body);
     }
 
