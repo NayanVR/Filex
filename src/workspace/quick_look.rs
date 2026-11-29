@@ -38,6 +38,10 @@ impl Workspace {
         if paths.is_empty() {
             return;
         }
+        fa::track(ev::FeatureUsed {
+            feature: ev::Feature::QuickLook,
+            items: Some(paths.len()),
+        });
         self.close_menu(cx);
         let result = (|| -> anyhow::Result<()> {
             if self.quick_look.is_none() {

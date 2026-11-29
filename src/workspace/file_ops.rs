@@ -295,7 +295,7 @@ impl Workspace {
             self.clipboard = None;
         }
         let dest = self.cwd.clone();
-        self.spawn_transfer_batch(sources, mode, dest, cx);
+        self.spawn_transfer_batch(sources, mode, dest, ev::OpSource::Paste, cx);
     }
 
     /// Paths carried by a drag that starts on row/card `ix`: the whole
@@ -393,6 +393,10 @@ impl Workspace {
             return;
         }
         tracing::info!(items = paths.len(), "drag left filex; handing it to the OS");
+        fa::track(ev::FeatureUsed {
+            feature: ev::Feature::DragOut,
+            items: Some(paths.len()),
+        });
         self.drag_in_flight = None;
         cx.stop_active_drag(window);
         let finished = platform::start_os_drag(paths);
@@ -444,7 +448,7 @@ impl Workspace {
         if sources.is_empty() {
             return;
         }
-        self.spawn_transfer_batch(sources, mode, dest_dir, cx);
+        self.spawn_transfer_batch(sources, mode, dest_dir, ev::OpSource::Drop, cx);
     }
 
     /// Decorate a folder row/card so it accepts drops: an in-app drag of
@@ -493,7 +497,7 @@ impl Workspace {
             return;
         }
         let cwd = self.cwd.clone();
-        self.load_dir(&cwd, cx);
+        self.load_dir_via(&cwd, NavVia::Refresh, cx);
         self.notice = Some("refreshed".into());
         cx.notify();
     }
@@ -509,11 +513,14 @@ impl Workspace {
         sources: Vec<PathBuf>,
         mode: ClipMode,
         dest_dir: PathBuf,
+        source: ev::OpSource,
         cx: &mut Context<Self>,
     ) {
         if !self.validate_search_paths(&sources, cx) {
             return;
         }
+        let requested = sources.len();
+        let started = std::time::Instant::now();
         let progress = std::sync::Arc::new(ops::OpProgress::default());
         let job_id = self.next_job_id;
         self.next_job_id += 1;
@@ -591,6 +598,9 @@ impl Workspace {
                         format!("{verb} {} {}", applied.len(), plural_items(applied.len())).into(),
                     );
                     this.sync_folder_icons(&applied, false, cx);
+                }
+                analytics::ops_applied(&applied, source, requested, Some(started.elapsed()));
+                if !applied.is_empty() {
                     this.journal.record(applied);
                 }
                 if let Some(error) = failure {
@@ -631,6 +641,8 @@ impl Workspace {
         }
         let identities = self.search_hits.clone();
         let tags = self.tags.clone();
+        let requested = paths.len();
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
@@ -660,6 +672,12 @@ impl Workspace {
                     this.report_search_check(outcome.map(drop), cx);
                     return;
                 };
+                analytics::ops_applied(
+                    &applied,
+                    ev::OpSource::Delete,
+                    requested,
+                    Some(started.elapsed()),
+                );
                 if !applied.is_empty() {
                     this.notice = Some(
                         if applied.len() == 1 {
@@ -772,6 +790,8 @@ impl Workspace {
             cx.notify();
         }
         let tags = self.tags.clone();
+        let kind = ev::OpKind::of_op(&op);
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -793,12 +813,22 @@ impl Workspace {
                     Ok(applied) => {
                         this.notice = Some(applied.describe().into());
                         this.sync_folder_icons(std::slice::from_ref(&applied), false, cx);
+                        analytics::ops_applied(
+                            std::slice::from_ref(&applied),
+                            ev::OpSource::Single,
+                            1,
+                            Some(started.elapsed()),
+                        );
                         this.journal.record(vec![applied]);
                     }
                     Err(err) if err.is::<ops::OpCanceled>() => {
+                        analytics::op_failed(kind, ev::OpSource::Single, ev::IoError::Canceled);
                         this.notice = Some("canceled".into());
                     }
-                    Err(err) => this.notice = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        analytics::op_failed(kind, ev::OpSource::Single, ev::IoError::of(&err));
+                        this.notice = Some(format!("{err:#}").into());
+                    }
                 }
                 this.refresh_after_op(cx);
             })
@@ -867,6 +897,12 @@ impl Workspace {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                fa::track(ev::Undo {
+                    items: batch.len(),
+                    kinds: batch.iter().map(ev::OpKind::of_applied).collect(),
+                    ok: result.is_ok(),
+                    error: result.as_ref().err().map(ev::IoError::of),
+                });
                 match result {
                     Ok(()) => {
                         this.sync_folder_icons(&batch, true, cx);

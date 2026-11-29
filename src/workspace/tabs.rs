@@ -102,7 +102,11 @@ impl Workspace {
         self.tabs.push(TabSnapshot::placeholder());
         self.active_tab = self.tabs.len() - 1;
         self.restore_tab(TabSnapshot::placeholder());
-        self.load_dir(&path, cx);
+        fa::track(ev::TabChanged {
+            action: ev::TabAction::Opened,
+            tabs: self.tabs.len(),
+        });
+        self.load_dir_via(&path, NavVia::NewTab, cx);
         self.refresh_preview(cx);
         // The new index is fresh; committing puts it at the MRU front.
         self.commit_mru();
@@ -116,6 +120,10 @@ impl Workspace {
         if self.tabs.len() <= 1 || i >= self.tabs.len() {
             return;
         }
+        fa::track(ev::TabChanged {
+            action: ev::TabAction::Closed,
+            tabs: self.tabs.len() - 1,
+        });
         if i == self.active_tab {
             self.tabs.remove(i);
             let new_active = i.min(self.tabs.len() - 1);
