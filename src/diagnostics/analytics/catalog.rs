@@ -771,7 +771,10 @@ mod tests {
             std::fs::write(&path, &rendered).unwrap();
             return;
         }
-        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+        // Windows checkouts get CRLF (git autocrlf); compare content only.
+        let on_disk = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             on_disk == rendered,
             "docs/analytics-events.md is stale: run \
