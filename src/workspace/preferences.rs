@@ -154,26 +154,18 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     ),
     (
         "share-diagnostics",
-        "Share anonymous usage data",
-        "Which features are used, how fast they are, and scrubbed crash reports. Never \
-         file names, paths, searches or tags.",
+        "Share anonymous diagnostics",
+        "Scrubbed crashes + performance only — never file names, paths, or queries",
         |s| s.share_diagnostics,
         |s| s.share_diagnostics = !s.share_diagnostics,
-        // Consent is applied by the settings subscription
-        // (`analytics_settings_changed`), whichever control changed it.
-        no_follow_up,
+        // Turning it on drains anything already queued.
+        Workspace::spawn_crash_upload,
     ),
 ];
 
 impl Workspace {
     pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
-        if self.settings_open {
-            fa::track(ev::FeatureUsed {
-                feature: ev::Feature::SettingsOpened,
-                items: None,
-            });
-        }
         self.settings_scroll.reset();
         self.recording_shortcut = None;
         self.shortcut_error = None;

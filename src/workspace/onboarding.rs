@@ -34,20 +34,6 @@ pub(super) struct Optional {
 }
 
 impl Step {
-    /// The screen's analytics label (`onboarding_step`).
-    fn screen(self) -> ev::OnboardingScreen {
-        match self {
-            Step::Loading => ev::OnboardingScreen::Loading,
-            Step::Welcome => ev::OnboardingScreen::Welcome,
-            Step::Theme => ev::OnboardingScreen::Theme,
-            Step::Favorites => ev::OnboardingScreen::Favorites,
-            Step::Search => ev::OnboardingScreen::Search,
-            Step::Magic => ev::OnboardingScreen::Magic,
-            Step::DefaultApp => ev::OnboardingScreen::DefaultApp,
-            Step::Ready => ev::OnboardingScreen::Ready,
-        }
-    }
-
     const ALL: [Step; 7] = [
         Step::Welcome,
         Step::Theme,
@@ -296,16 +282,6 @@ const DEMO_PLACEHOLDER: &str = "resume pdf";
 /// The live Magic step's placeholder: a command most disks can act on.
 const MAGIC_PLACEHOLDER: &str = "move all pdfs to Documents";
 
-/// `onboarding_step`: a move between screens and the time spent on the
-/// one being left, which is what shows where people drop off.
-fn track_step(from: Step, to: Step, on_step: std::time::Duration) {
-    fa::track(ev::OnboardingStep {
-        from: from.screen(),
-        to: to.screen(),
-        on_step_ms: on_step,
-    });
-}
-
 impl Workspace {
     /// Open the flow (first launch, or "Replay welcome" in Settings) and
     /// look for the OS file manager's pinned folders in the background.
@@ -344,11 +320,6 @@ impl Workspace {
         if onboarding.step == Step::Loading {
             // Only forward, and only once carrying on is offered.
             if offset > 0 && onboarding.step_started.elapsed() >= OFFER_CONTINUE_AFTER {
-                track_step(
-                    Step::Loading,
-                    Step::Welcome,
-                    onboarding.step_started.elapsed(),
-                );
                 onboarding.step = Step::Welcome;
                 onboarding.step_started = Instant::now();
                 cx.notify();
@@ -361,7 +332,6 @@ impl Workspace {
             }
             return;
         };
-        track_step(onboarding.step, step, onboarding.step_started.elapsed());
         onboarding.step = step;
         onboarding.step_started = Instant::now();
         let magic_live = onboarding.magic_live;
@@ -404,14 +374,6 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        fa::track(ev::OnboardingFinished {
-            completed: import,
-            last_step: onboarding.step.screen(),
-            imported_favorites: imports.len(),
-            offered_favorites: onboarding.imports.len(),
-            default_app: onboarding.applies_default(import),
-            magic_live: onboarding.magic_live,
-        });
         self.settings.update(cx, |store, cx| {
             store.update(cx, |settings| finish_settings(settings, imports));
         });

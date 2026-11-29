@@ -10,17 +10,8 @@ use super::*;
 const BACKFILL_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Workspace {
-    /// Reload or load without a navigation cause (after a file op, a
-    /// settings change). Reported as `NavVia::Other` only if it lands on a
-    /// different folder.
     pub(super) fn load_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.load_dir_selecting(path, None, None, cx);
-    }
-
-    /// Load `path` because of user navigation `via` (reported as
-    /// `folder_opened`).
-    pub(super) fn load_dir_via(&mut self, path: &Path, via: NavVia, cx: &mut Context<Self>) {
-        self.load_dir_selecting(path, None, Some(via), cx);
+        self.load_dir_selecting(path, None, cx);
     }
 
     /// Read `path` on the background executor, then install it and
@@ -38,22 +29,19 @@ impl Workspace {
         &mut self,
         path: &Path,
         select: Option<String>,
-        via: Option<NavVia>,
         cx: &mut Context<Self>,
     ) {
-        self.load_listing(path, select, false, via, cx).detach();
+        self.load_listing(path, select, false, cx).detach();
     }
 
     /// [`load_dir_selecting`](Self::load_dir_selecting), returning the
     /// load's task. `keep` is the auto-refresh mode: the selection follows
-    /// its paths and Quick Look stays open. `via` is the navigation cause
-    /// for analytics; `None` is a reload.
+    /// its paths and Quick Look stays open.
     pub(super) fn load_listing(
         &mut self,
         path: &Path,
         select: Option<String>,
         keep: bool,
-        via: Option<NavVia>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         if filex::drives::is_this_pc(path) {
@@ -65,15 +53,6 @@ impl Workspace {
         let request = self.path_request;
         self.path_loading = false;
         let refresh = self.listed_dir == path;
-        // Report user navigation, not the reloads file ops and the watcher
-        // trigger on the folder already shown. A superseded load never
-        // reports: `nav_pending` belongs to the latest request.
-        self.nav_pending = match via {
-            _ if keep => None,
-            Some(via) => Some((request, via)),
-            None if !refresh => Some((request, NavVia::Other)),
-            None => None,
-        };
         self.cwd = path.to_path_buf();
         self.sync_path(cx);
         let sort = self.settings.read(cx).settings().sort;
@@ -173,10 +152,6 @@ impl Workspace {
     ) -> bool {
         if self.path_request != request {
             return false;
-        }
-        let report = self.nav_pending.take_if(|(pending, _)| *pending == request);
-        if let Some((_, via)) = report {
-            self.track_folder_opened(path, via, &read);
         }
         match read {
             Ok(entries) => {
@@ -447,9 +422,6 @@ impl Workspace {
             };
             (row.target.clone(), row.is_dir, true)
         };
-        if from_search {
-            self.end_search_session(ev::SearchOutcome::Opened, Some(ix));
-        }
         self.open_target(path, is_dir, from_search, cx);
     }
 
@@ -464,12 +436,7 @@ impl Workspace {
             return;
         }
         if is_dir {
-            let via = if from_search {
-                NavVia::SearchResult
-            } else {
-                NavVia::Open
-            };
-            self.navigate(path, via, cx);
+            self.navigate(path, cx);
             if from_search {
                 self.clear_search(cx);
             }
@@ -477,22 +444,7 @@ impl Workspace {
             if self.picker_activate_file(&path, None, cx) {
                 return;
             }
-            let opened = open_with_default_app(&path);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default();
-            fa::track(ev::FileOpened {
-                kind: ev::FileKind::of(&name, false),
-                source: if from_search {
-                    ev::OpenSource::Search
-                } else {
-                    ev::OpenSource::Browse
-                },
-                app: ev::OpenApp::Default,
-                ok: Some(opened.is_ok()),
-            });
-            if let Err(err) = opened {
+            if let Err(err) = open_with_default_app(&path) {
                 self.notice = Some(format!("couldn't open {}: {err}", path.display()).into());
             }
             self.record_recent(path, cx);
@@ -506,16 +458,6 @@ impl Workspace {
     /// Launch `path` in a chosen app from the "Open With…" list. Off the
     /// UI thread: on Windows the Shell's hand-off can take a moment.
     pub(super) fn open_in_app(&mut self, path: PathBuf, app: PathBuf, cx: &mut Context<Self>) {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        fa::track(ev::FileOpened {
-            kind: ev::FileKind::of(&name, false),
-            source: ev::OpenSource::OpenWith,
-            app: ev::OpenApp::Chosen,
-            ok: None,
-        });
         cx.spawn(async move |this, cx| {
             let launched = cx
                 .background_executor()
@@ -554,10 +496,9 @@ impl Workspace {
         let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return;
         };
-        self.end_search_session(ev::SearchOutcome::Revealed, None);
         self.clear_search(cx);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        self.navigate_selecting(parent, name, NavVia::Reveal, cx);
+        self.navigate_selecting(parent, name, cx);
     }
 
     pub(super) fn activate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -611,9 +552,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Go to `path` as user navigation `via` (pushes history).
-    pub(super) fn navigate(&mut self, path: PathBuf, via: NavVia, cx: &mut Context<Self>) {
-        self.navigate_selecting(path, None, via, cx);
+    pub(super) fn navigate(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.navigate_selecting(path, None, cx);
     }
 
     /// Navigate to `path`, selecting the entry named `select` once the
@@ -622,14 +562,13 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         select: Option<String>,
-        via: NavVia,
         cx: &mut Context<Self>,
     ) {
         if path == self.cwd {
             // Already here (or loading here): re-list so the selection
             // lands on fresh rows rather than racing the load.
             if select.is_some() {
-                self.load_dir_selecting(&path, select, Some(via), cx);
+                self.load_dir_selecting(&path, select, cx);
             }
             self.sync_path(cx);
             cx.notify();
@@ -639,14 +578,14 @@ impl Workspace {
         // both stacks).
         self.history_back.push(self.cwd.clone());
         self.history_forward.clear();
-        self.load_dir_selecting(&path, select, Some(via), cx);
+        self.load_dir_selecting(&path, select, cx);
         self.record_recent(path, cx);
         cx.notify();
     }
 
     pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
         if let Some(parent) = filex::drives::parent_location(&self.cwd) {
-            self.navigate(parent, NavVia::Up, cx);
+            self.navigate(parent, cx);
         }
     }
 
@@ -654,7 +593,7 @@ impl Workspace {
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.history_back.pop() {
             self.history_forward.push(self.cwd.clone());
-            self.load_dir_via(&prev, NavVia::Back, cx);
+            self.load_dir(&prev, cx);
             cx.notify();
         }
     }
@@ -662,7 +601,7 @@ impl Workspace {
     pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
         if let Some(next) = self.history_forward.pop() {
             self.history_back.push(self.cwd.clone());
-            self.load_dir_via(&next, NavVia::Forward, cx);
+            self.load_dir(&next, cx);
             cx.notify();
         }
     }

@@ -123,7 +123,7 @@ impl Workspace {
         if filex::drives::is_this_pc(&target) {
             window.focus(&self.focus_handle, cx);
             self.clear_search(cx);
-            self.navigate(target, NavVia::PathBar, cx);
+            self.navigate(target, cx);
             return;
         }
         self.path_request = self.path_request.wrapping_add(1);
@@ -133,7 +133,6 @@ impl Workspace {
         self.path_loading = true;
         window.focus(&self.focus_handle, cx);
         cx.notify();
-        let started = std::time::Instant::now();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -146,12 +145,6 @@ impl Workspace {
                 this.path_loading = false;
                 match result {
                     Ok((path, entries)) => {
-                        analytics::folder_opened(
-                            &path,
-                            NavVia::PathBar,
-                            Ok(entries.len()),
-                            started.elapsed(),
-                        );
                         this.clear_search(cx);
                         if this.cwd != path {
                             this.history_back.push(this.cwd.clone());
@@ -245,7 +238,7 @@ impl Workspace {
                                 if path.as_os_str().is_empty() {
                                     this.focus_path(window, cx)
                                 } else {
-                                    this.navigate(path.clone(), NavVia::Breadcrumb, cx)
+                                    this.navigate(path.clone(), cx)
                                 }
                             }))
                     });
