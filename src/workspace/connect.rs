@@ -4,8 +4,8 @@
 //! Opened from the sidebar's Drives section, the This PC page, and the
 //! location field when a typed share isn't connected.
 //!
-//! Disconnect / Eject (FIL-60) is a network drive's right-click action in
-//! the same two places, also on its own thread.
+//! Disconnect / Eject (FIL-60) is a network or removable drive's
+//! right-click action in the same two places, also on its own thread.
 
 use super::*;
 use filex::connect::{ConnectError, ConnectRequest};
@@ -205,25 +205,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Disconnect the network drive at `mount` off the UI thread, unless a
-    /// running file operation is using it. Leaves the share's folders for
-    /// This PC (Windows) or home, since they're about to vanish.
+    /// Disconnect the network drive (or eject the removable one) at
+    /// `mount` off the UI thread, unless a running file operation is using
+    /// it. Leaves the drive's folders for This PC (Windows) or home, since
+    /// they're about to vanish.
     pub(super) fn disconnect_drive(&mut self, mount: PathBuf, cx: &mut Context<Self>) {
         let label = filex::listing::location_label(&mount);
+        let eject = self
+            .drives
+            .iter()
+            .any(|d| d.path == mount && d.kind == DriveKind::Removable);
+        let (verb, doing, done) = if eject {
+            ("eject", "Ejecting", "Ejected")
+        } else {
+            ("disconnect", "Disconnecting", "Disconnected")
+        };
         if jobs_touch(&self.jobs, &mount) {
             self.notice = Some(
-                format!("Can’t disconnect {label} while files are being copied or moved there")
+                format!("Can’t {verb} {label} while files are being copied or moved there")
                     .into(),
             );
             cx.notify();
             return;
         }
-        self.notice = Some(format!("Disconnecting {label}…").into());
+        self.notice = Some(format!("{doing} {label}…").into());
         cx.notify();
         let (tx, rx) = futures::channel::oneshot::channel();
         filex::connect::disconnect_on_thread(
             filex::connect::connector(),
             mount.clone(),
+            eject,
             move |result| {
                 let _ = tx.send(result);
             },
@@ -238,7 +249,7 @@ impl Workspace {
                         if this.cwd.starts_with(&mount) {
                             this.leave_disconnected_share(cx);
                         }
-                        format!("Disconnected {label}").into()
+                        format!("{done} {label}").into()
                     }
                     Err(error) => error.to_string().into(),
                 });

@@ -596,12 +596,12 @@ impl Workspace {
             AppCommand::Connect(address) => self.open_connect(address, None, window, cx),
             AppCommand::Eject(name) => {
                 let drive = self.drives.iter().find(|drive| {
-                    drive.kind == DriveKind::Network && drive.name.eq_ignore_ascii_case(&name)
+                    drive.kind != DriveKind::Fixed && drive.name.eq_ignore_ascii_case(&name)
                 });
                 match drive.map(|drive| drive.path.clone()) {
                     Some(mount) => self.disconnect_drive(mount, cx),
                     None => {
-                        self.notice = Some(format!("No network drive called “{name}”").into());
+                        self.notice = Some(format!("No ejectable drive called “{name}”").into());
                     }
                 }
             }

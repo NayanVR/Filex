@@ -71,8 +71,8 @@ pub(super) enum MenuTarget {
     Favorite { path: PathBuf },
     /// Icon choices for one folder, opened from its context menu.
     FolderIcon { path: PathBuf },
-    /// A network drive in the sidebar or on This PC (FIL-60).
-    NetworkDrive { path: PathBuf },
+    /// A drive in the sidebar or on This PC.
+    Drive { path: PathBuf, network: bool },
 }
 
 /// Which panel of an open menu a row belongs to.

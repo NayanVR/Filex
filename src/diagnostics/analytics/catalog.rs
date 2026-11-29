@@ -206,6 +206,7 @@ labels! {
         Favorite = "favorite",
         FolderIcon = "folder_icon",
         NetworkDrive = "network_drive",
+        Drive = "drive",
         Background = "background",
     }
 

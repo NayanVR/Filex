@@ -57,6 +57,27 @@ pub(super) fn unmount_outcome(errno: Option<i32>, mount: &Path) -> Result<(), Co
     }
 }
 
+/// What `diskutil eject` exiting with `success` and printing `output`
+/// means. diskutil reports a volume that's in use as "dissented" (by the
+/// process holding it open); anything else is passed on as diskutil's
+/// own last line.
+pub(super) fn eject_outcome(success: bool, output: &str, mount: &Path) -> Result<(), ConnectError> {
+    if success {
+        return Ok(());
+    }
+    let label = crate::listing::location_label(mount);
+    if output.contains("dissent") || output.contains("busy") {
+        return Err(ConnectError::Failed(format!(
+            "Couldn’t eject {label}: files on it are still open."
+        )));
+    }
+    let reason = output.lines().map(str::trim).filter(|l| !l.is_empty()).last();
+    Err(ConnectError::Failed(match reason {
+        Some(reason) => format!("Couldn’t eject {label}: {reason}"),
+        None => format!("Couldn’t eject {label}."),
+    }))
+}
+
 #[cfg(target_os = "macos")]
 pub(super) struct NetFsConnector;
 
@@ -88,6 +109,23 @@ impl super::ShareConnector for NetFsConnector {
         let errno =
             (status != 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
         unmount_outcome(errno, mount)
+    }
+
+    /// `diskutil eject`, what Finder's Eject does: unmounts every volume
+    /// on the disk, then ejects it (detaches a disk image, lets a USB disk
+    /// be pulled). Assumes DiskArbitration lets the signed-in user eject
+    /// media mounted for them without privileges, and that without
+    /// `force` it refuses while a volume on the disk is in use.
+    fn eject(&self, mount: &Path) -> Result<(), ConnectError> {
+        let output = std::process::Command::new("/usr/sbin/diskutil")
+            .arg("eject")
+            .arg(mount)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|error| ConnectError::Failed(format!("Couldn’t run diskutil: {error}")))?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        eject_outcome(output.status.success(), &text, mount)
     }
 }
 
@@ -178,6 +216,21 @@ fn mount(url: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eject_errors_read_plainly() {
+        let mount = Path::new("/Volumes/USB");
+        assert_eq!(eject_outcome(true, "Disk /Volumes/USB ejected", mount), Ok(()));
+        let busy = "Volume USB on disk4s1 failed to unmount: dissented by PID 812 (/bin/zsh)\n";
+        assert!(matches!(
+            eject_outcome(false, busy, mount),
+            Err(ConnectError::Failed(m)) if m.contains("still open")
+        ));
+        assert!(matches!(
+            eject_outcome(false, "\nUnable to find disk for /Volumes/USB\n\n", mount),
+            Err(ConnectError::Failed(m)) if m.ends_with("Unable to find disk for /Volumes/USB")
+        ));
+    }
 
     #[test]
     fn unmount_errors_read_plainly() {

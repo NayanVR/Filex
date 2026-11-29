@@ -252,7 +252,7 @@ A context menu command.
 | Property | Type | Meaning |
 |---|---|---|
 | `command` | id | `context_menu::Command::id`. |
-| `target` | entry \| search_result \| favorite \| folder_icon \| network_drive \| background |  |
+| `target` | entry \| search_result \| favorite \| folder_icon \| network_drive \| drive \| background |  |
 | `selected` | int |  |
 
 ## `toolbar_button_clicked`

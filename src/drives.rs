@@ -499,9 +499,10 @@ mod platform {
     }
 
     /// macOS: the user-visible volumes are the mounts under `/Volumes`.
-    /// Network shares are told apart by the mount table's local flag; an
-    /// entry the table doesn't have (the startup disk's `/Volumes`
-    /// symlink) is a local disk.
+    /// Network shares are told apart by the mount table's local flag. Any
+    /// other mount there (USB disks, SD cards, disk images) is removable,
+    /// i.e. ejectable as in Finder; an entry the table doesn't have (the
+    /// startup disk's `/Volumes` symlink to `/`) is the fixed system disk.
     #[cfg(target_os = "macos")]
     pub fn list_drives() -> Vec<Drive> {
         let Ok(entries) = std::fs::read_dir("/Volumes") else {
@@ -517,7 +518,11 @@ mod platform {
                         let name = name_for(&path, share.as_ref());
                         drive_at(path, name, DriveKind::Network, share)
                     }
-                    _ => {
+                    Some(_) => {
+                        let name = mount_label(&path);
+                        drive_at(path, name, DriveKind::Removable, None)
+                    }
+                    None => {
                         let name = mount_label(&path);
                         drive_at(path, name, DriveKind::Fixed, None)
                     }

@@ -71,6 +71,13 @@ pub trait ShareConnector: Send + Sync {
     /// [`crate::drives::Drive::path`]), blocking until done. Fails, rather
     /// than forcing it, while files on the share are open.
     fn disconnect(&self, mount: &Path) -> Result<(), ConnectError>;
+
+    /// Eject the removable drive mounted at `mount`, blocking until done.
+    /// Like [`Self::disconnect`], fails rather than forcing it while files
+    /// on it are open. Defaults to a plain unmount.
+    fn eject(&self, mount: &Path) -> Result<(), ConnectError> {
+        self.disconnect(mount)
+    }
 }
 
 /// This platform's connector.
@@ -126,17 +133,24 @@ pub fn connect_on_thread(
     }
 }
 
-/// Run `connector.disconnect` on a new thread and hand its result to
-/// `done` there: unmounting a share that stopped answering can block for
-/// as long as the server stays away.
+/// Run `connector.disconnect` (or `eject`, for a removable drive) on a
+/// new thread and hand its result to `done` there: unmounting a share
+/// that stopped answering can block for as long as the server stays away.
 pub fn disconnect_on_thread(
     connector: &'static dyn ShareConnector,
     mount: PathBuf,
+    eject: bool,
     done: impl FnOnce(Result<(), ConnectError>) + Send + 'static,
 ) {
     let spawned = std::thread::Builder::new()
         .name("filex-disconnect".into())
-        .spawn(move || done(connector.disconnect(&mount)));
+        .spawn(move || {
+            done(if eject {
+                connector.eject(&mount)
+            } else {
+                connector.disconnect(&mount)
+            })
+        });
     if let Err(error) = spawned {
         tracing::warn!("couldn't start a disconnect thread: {error}");
     }
@@ -185,7 +199,7 @@ mod tests {
         let connector =
             FAILS.get_or_init(|| Fixed(Err(in_use(std::path::Path::new("/mnt/media")))));
         let (tx, rx) = mpsc::channel();
-        disconnect_on_thread(connector, PathBuf::from("/mnt/media"), move |result| {
+        disconnect_on_thread(connector, PathBuf::from("/mnt/media"), false, move |result| {
             let _ = tx.send(result);
         });
         let result = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();

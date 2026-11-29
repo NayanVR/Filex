@@ -169,17 +169,18 @@ impl Workspace {
         self.show_menu(position, MenuTarget::Favorite { path }, rows, window, cx);
     }
 
-    /// The right-click menu of a network drive (sidebar or This PC).
-    pub(super) fn open_network_drive_menu(
+    /// The right-click menu of a drive (sidebar or This PC).
+    pub(super) fn open_drive_menu(
         &mut self,
         drive: &Drive,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = menu_model::network_drive_menu(drive.name.clone());
-        let target = MenuTarget::NetworkDrive {
+        let rows = menu_model::drive_menu(drive.name.clone(), drive.kind);
+        let target = MenuTarget::Drive {
             path: drive.path.clone(),
+            network: drive.kind == DriveKind::Network,
         };
         self.show_menu(position, target, rows, window, cx);
     }
@@ -529,7 +530,7 @@ impl Workspace {
             } => (Some(path.clone()), *is_dir, *from_search, Some(*ix)),
             MenuTarget::Favorite { path }
             | MenuTarget::FolderIcon { path }
-            | MenuTarget::NetworkDrive { path } => (Some(path.clone()), true, false, None),
+            | MenuTarget::Drive { path, .. } => (Some(path.clone()), true, false, None),
             MenuTarget::Background => (None, true, false, None),
         };
         let app = match (command, &menu.apps) {
@@ -546,7 +547,8 @@ impl Workspace {
                     MenuTarget::Entry { .. } => ev::MenuTarget::Entry,
                     MenuTarget::Favorite { .. } => ev::MenuTarget::Favorite,
                     MenuTarget::FolderIcon { .. } => ev::MenuTarget::FolderIcon,
-                    MenuTarget::NetworkDrive { .. } => ev::MenuTarget::NetworkDrive,
+                    MenuTarget::Drive { network: true, .. } => ev::MenuTarget::NetworkDrive,
+                    MenuTarget::Drive { network: false, .. } => ev::MenuTarget::Drive,
                     MenuTarget::Background => ev::MenuTarget::Background,
                 },
                 selected: self.active_selection().len(),
