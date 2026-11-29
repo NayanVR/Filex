@@ -561,14 +561,15 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .extend([PostOutcome::Retry, PostOutcome::Reject]);
-        let (tx, handle) = spawn(&worker(&rec, quick()));
-        tx.send(Msg::Event(pending("a"))).unwrap();
-        std::thread::sleep(Duration::from_millis(30));
-        assert!(flushed(&tx));
-        drop(tx);
-        handle.join().unwrap();
+        // Driven directly, not through timers, so a slow runner can't
+        // reorder the two attempts.
+        let state = worker(&rec, quick());
+        lock(&state).push(*pending("a"));
+        assert!(!flush(&state, true), "a retry keeps the event");
+        assert_eq!(names(lock(&state).buf.make_contiguous()), ["a"]);
+        assert!(flush(&state, true), "a reject drops it");
         let bodies = rec.bodies.lock().unwrap();
-        assert!(bodies.len() >= 2, "retried after the first failure");
+        assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["batch"][0]["event"], "a");
         assert_eq!(bodies[1]["batch"][0]["event"], "a");
     }
