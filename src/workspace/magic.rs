@@ -425,17 +425,11 @@ impl Workspace {
                 target: Some(Ok((path, is_dir))),
             }) => {
                 self.leave_magic(cx);
-                self.end_search_session(ev::SearchOutcome::MagicGo, None);
-                fa::track(ev::MagicInstant {
-                    kind: ev::MagicInstantKind::Go,
-                    command: None,
-                    new_tab: Some(go.new_tab),
-                });
                 if is_dir {
                     if go.new_tab {
                         self.open_tab(path, cx);
                     } else {
-                        self.navigate(path, NavVia::Magic, cx);
+                        self.navigate(path, cx);
                     }
                 } else {
                     self.open_target(path, false, false, cx);
@@ -554,12 +548,6 @@ impl Workspace {
     ) {
         self.leave_magic(cx);
         window.focus(&self.focus_handle, cx);
-        self.end_search_session(ev::SearchOutcome::MagicCommand, None);
-        fa::track(ev::MagicInstant {
-            kind: ev::MagicInstantKind::App,
-            command: Some(command.id()),
-            new_tab: None,
-        });
         match command {
             AppCommand::NewTab => {
                 let cwd = self.cwd.clone();

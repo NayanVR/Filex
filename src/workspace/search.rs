@@ -17,10 +17,6 @@ impl Workspace {
     /// Run a `tag:NAME` search (clicking a sidebar tag), focusing the
     /// search field so it can be refined.
     pub(super) fn search_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        fa::track(ev::FeatureUsed {
-            feature: ev::Feature::SidebarTagSearch,
-            items: None,
-        });
         window.focus(&self.search_input.focus_handle(cx), cx);
         self.search_input.update(cx, |input, cx| {
             input.set_text(format!("tag:{name}"), cx);
@@ -70,18 +66,6 @@ impl Workspace {
         // Applied from onboarding's live Magic step: drop into the app first
         // so the job, any conflict dialog and undo are visible.
         self.hand_off_onboarding(cx);
-        if let Some(state) = self.magic.as_ref()
-            && matches!(state.outcome, Some(Ok(_)))
-        {
-            fa::track(ev::MagicPlanApplied {
-                verb: ev::MagicVerb::of(state.command.verb),
-                selected: state.selection_count(),
-                unchecked: state.checked.iter().filter(|c| !**c).count(),
-                local: state.local,
-                conflicts: ev::Conflicts::of(self.magic_conflicts),
-            });
-            self.end_search_session(ev::SearchOutcome::MagicApplied, None);
-        }
         let Some(state) = self.magic.as_ref() else {
             return;
         };
@@ -145,7 +129,6 @@ impl Workspace {
         cx.notify();
 
         let tags = self.tags.clone();
-        let job_started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let (applied, done, failure) = cx
                 .background_executor()
@@ -169,12 +152,6 @@ impl Workspace {
                     this.notice =
                         Some(format!("{} {done} {}", verb.past_tense(), plural_items(done)).into());
                     this.sync_folder_icons(&applied, false, cx);
-                    analytics::ops_applied(
-                        &applied,
-                        ev::OpSource::Magic,
-                        applied.len(),
-                        Some(job_started.elapsed()),
-                    );
                     this.journal.record(applied);
                 }
                 if let Some(error) = failure {
@@ -221,9 +198,6 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_text(text, cx));
         }
         self.sync_magic_placeholder(cx);
-        fa::track(ev::MagicModeToggled {
-            on: self.magic_mode == MagicMode::On,
-        });
         window.focus(&self.search_input.focus_handle(cx), cx);
         self.update_search(cx);
         cx.notify();
@@ -258,12 +232,6 @@ impl Workspace {
     pub(super) fn set_scope(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
         self.scope_menu = None;
         if self.search_scope != scope {
-            fa::track(ev::SearchScopeChanged {
-                scope: match scope {
-                    SearchScope::Anywhere => ev::Scope::Anywhere,
-                    SearchScope::CurrentDir => ev::Scope::CurrentDir,
-                },
-            });
             self.search_scope = scope;
             self.update_search(cx);
         }
@@ -455,7 +423,6 @@ impl Workspace {
             self.spawn_local_plan(command.clone(), generation, cx);
             return;
         }
-        let mut phrases_used = false;
         let (text, all_filters, limit, literal) = match &command {
             Some(command) => (
                 command.selection.text.clone(),
@@ -484,7 +451,6 @@ impl Workspace {
                 // parse left over. Rule-based, and shown as removable chips
                 // rather than applied invisibly.
                 let expansion = filex::search::phrases::expand(&parsed.text, now);
-                phrases_used = !expansion.is_empty();
                 let text = expansion.text.clone();
                 if text.is_empty() && parsed.filters.is_empty() && expansion.is_empty() {
                     self.results.clear();
@@ -520,9 +486,7 @@ impl Workspace {
         // Resolve tag membership before daemon ranking and truncation.
         let mut tags_required = Vec::new();
         let mut index_filters = Vec::new();
-        let mut filter_labels = Vec::new();
         for filter in all_filters {
-            filter_labels.push(ev::SearchFilter::of(&filter));
             match filter {
                 Filter::Tag(name) => tags_required.push(name),
                 other if !index_filters.contains(&other) => index_filters.push(other),
@@ -553,14 +517,6 @@ impl Workspace {
             SearchScope::CurrentDir if self.at_this_pc() => None,
             SearchScope::CurrentDir => Some(self.cwd.clone()),
         };
-        if let Some(session) = &mut self.search_session {
-            let scope_label = if scope.is_some() {
-                ev::Scope::CurrentDir
-            } else {
-                ev::Scope::Anywhere
-            };
-            session.issued(filter_labels, phrases_used, command_query, scope_label);
-        }
         // Same query, scope and phrase choice as the rows on screen means
         // this is a background refresh (index epoch moved, a file op
         // landed), not a new search: refetch every loaded row and leave
@@ -697,9 +653,6 @@ impl Workspace {
                             "search answered"
                         );
                         record_latency(&mut this.search_latency, &this.query, took);
-                        if let Some(session) = &mut this.search_session {
-                            session.answered(took, hits.len(), partial, literal_won);
-                        }
                         this.search_page_query = query.map(|mut q| {
                             q.epoch_hint = Some(epoch);
                             q
@@ -724,9 +677,6 @@ impl Workspace {
                         this.search_meta.clear();
                         this.stat_results(paths, generation, cx);
                         if let (Some(state), Some(plan)) = (&mut this.magic, plan) {
-                            if this.search_session.as_mut().is_some_and(|s| s.first_plan()) {
-                                track_plan_shown(state.command.verb, &plan, this.results.len());
-                            }
                             state.meta = meta;
                             state.install_plan(plan);
                         } else if let Some((selected, lead)) = kept {
@@ -737,9 +687,6 @@ impl Workspace {
                         }
                     }
                     Err(e) => {
-                        if let Some(session) = &mut this.search_session {
-                            session.failed();
-                        }
                         this.results.clear();
                         this.search_hits.clear();
                         this.notice = Some(e.to_string().into());
@@ -766,9 +713,6 @@ impl Workspace {
             return;
         };
         query.offset = self.results.len();
-        if let Some(session) = &mut self.search_session {
-            session.paged();
-        }
         // A refresh may have refetched every loaded row in one request;
         // pages after it go back to the normal size.
         query.limit = SEARCH_RESULT_LIMIT;
@@ -1275,21 +1219,6 @@ mod tests {
 /// Keep the first timing taken for `query`. Live index refreshes re-run the
 /// same query in the background; recording those would make the number
 /// change while the user isn't typing.
-/// `magic_plan_shown`: the verb, how many files matched, and the refusal
-/// kind if the plan was refused. Never the command text.
-fn track_plan_shown(
-    verb: filex::magic::Verb,
-    plan: &Result<filex::magic::Plan, filex::magic::PlanError>,
-    matches: usize,
-) {
-    fa::track(ev::MagicPlanShown {
-        verb: ev::MagicVerb::of(verb),
-        matches,
-        ok: plan.is_ok(),
-        refusal: plan.as_ref().err().map(filex::magic::PlanError::id),
-    });
-}
-
 fn record_latency(
     slot: &mut Option<(String, std::time::Duration)>,
     query: &str,
