@@ -42,8 +42,7 @@ mod client;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
 
 pub use event::names;
 pub use schema::AnalyticsEvent;
@@ -59,7 +58,7 @@ static HANDLE: RwLock<Option<Handle>> = RwLock::new(None);
 struct Handle {
     tx: Sender<Msg>,
     shared: Arc<Shared>,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    state: pipeline::State,
 }
 
 /// What [`init`] learned, for the `app_launched` event.
@@ -139,17 +138,13 @@ fn start(
         spool,
     });
     let (tx, rx) = channel();
-    let worker_shared = shared.clone();
-    let worker = std::thread::Builder::new()
+    let state = pipeline::Worker::new(shared.clone(), limits);
+    let worker_state = state.clone();
+    let _ = std::thread::Builder::new()
         .name("filex-analytics".into())
-        .spawn(move || pipeline::run(rx, worker_shared, limits))
-        .ok();
+        .spawn(move || pipeline::run(rx, worker_state));
     if let Ok(mut slot) = HANDLE.write() {
-        *slot = Some(Handle {
-            tx,
-            shared,
-            worker: Mutex::new(worker),
-        });
+        *slot = Some(Handle { tx, shared, state });
         ENABLED.store(true, Ordering::Release);
     }
     Started {
@@ -208,39 +203,34 @@ pub(crate) fn track_raw(name: &'static str, props: serde_json::Map<String, serde
     send(Msg::Event(Box::new(pending)));
 }
 
-/// Stop at quit: the worker adds `app_session_ended`, spools everything
-/// unsent to disk for the next run, and stops. Only local disk I/O is
-/// waited on (bounded by `timeout`), never the network.
-pub fn shutdown(timeout: Duration) -> bool {
+/// Stop at quit: add `app_session_ended` and spool everything unsent to
+/// disk for the next run. Local disk I/O only: it never waits on the
+/// network, even with a POST in flight.
+pub fn shutdown() -> bool {
     ENABLED.store(false, Ordering::Release);
     let Some(handle) = HANDLE.write().ok().and_then(|mut slot| slot.take()) else {
         return false;
     };
-    let (reply, done) = channel();
-    let _ = handle.tx.send(Msg::Shutdown(reply));
-    let spooled = done.recv_timeout(timeout).unwrap_or(false);
-    if spooled && let Some(worker) = handle.worker.lock().ok().and_then(|mut w| w.take()) {
-        let _ = worker.join();
-    }
-    spooled
+    // Dropping the handle closes the channel, which ends the worker.
+    pipeline::finish(&handle.state)
 }
 
 /// The user turned sharing off: stop collecting, discard what's buffered
 /// (it is not spooled), and forget the install ID and spool, so a later
-/// opt-in is a new, unlinked identity.
+/// opt-in is a new, unlinked identity. Safe on the UI thread: it never
+/// waits on the worker or the network.
 pub fn disable() {
-    ENABLED.store(false, Ordering::Release);
-    let handle = HANDLE.write().ok().and_then(|mut slot| slot.take());
-    // Dropping the sender ends the worker without spooling. Wait for it,
-    // so it can't race the deletes below.
-    if let Some(handle) = handle {
-        let worker = handle.worker.lock().ok().and_then(|mut w| w.take());
-        drop(handle);
-        if let Some(worker) = worker {
-            let _ = worker.join();
-        }
-    }
+    stop();
     forget_local_state();
+}
+
+/// Stop the worker and discard its buffer, without touching local files.
+fn stop() {
+    ENABLED.store(false, Ordering::Release);
+    if let Some(handle) = HANDLE.write().ok().and_then(|mut slot| slot.take()) {
+        // A stopped worker writes nothing, so it can't race the deletes.
+        pipeline::stop(&handle.state);
+    }
 }
 
 /// Delete the install ID and the spool.
@@ -337,6 +327,8 @@ pub fn process_rss_bytes() -> Option<u64> {
 mod tests {
     use super::*;
     use pipeline::tests::Recorder;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     /// The global handle is process-wide; tests that start it serialize.
     static GLOBAL: Mutex<()> = Mutex::new(());
@@ -381,7 +373,7 @@ mod tests {
         let (reply, flushed) = channel();
         send(Msg::Flush(reply));
         assert!(flushed.recv().unwrap());
-        assert!(shutdown(Duration::from_secs(5)));
+        assert!(shutdown());
         assert!(!is_enabled());
         // Without a spool path the session summary is simply not kept.
         let events = rec.events();
@@ -423,7 +415,7 @@ mod tests {
             quick(),
         );
         assert_eq!(drain_crashes(&queue), 1);
-        shutdown(Duration::from_secs(5));
+        shutdown();
         assert!(crate::diagnostics::telemetry::queued(&queue).is_empty());
 
         let crash = &rec.events()[0];

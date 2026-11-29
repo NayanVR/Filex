@@ -356,8 +356,8 @@ impl Workspace {
             if current.share_diagnostics {
                 self.enable_analytics(cx);
             } else {
-                // Joins the worker and deletes two small files; bounded
-                // and only on this explicit toggle.
+                // Never waits on the worker or the network; deletes two
+                // small files, only on this explicit toggle.
                 fa::disable();
                 self.search_session = None;
             }

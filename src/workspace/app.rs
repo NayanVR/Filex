@@ -98,9 +98,8 @@ pub(super) fn init_app(cx: &mut App) {
     .detach();
     cx.on_app_quit(|_| {
         // The session summary and anything unsent go to the spool on disk
-        // (sent next launch). Local I/O only, never the network; the bound
-        // is a safety net for a stuck disk.
-        fa::shutdown(std::time::Duration::from_millis(250));
+        // (sent next launch). Local I/O only, never the network.
+        fa::shutdown();
         async {
             tracing::info!("filex exiting");
         }

@@ -123,10 +123,13 @@ fa::track(ev::FolderOpened { via, location, load_ms, entries, entries_bucket });
 
 ### Delivery
 
-- **Spool, not a blocking flush.** At quit the worker adds
-  `app_session_ended`, writes unsent events to
-  `<data_local_dir>/filex/analytics-spool.jsonl` (temp file plus rename) and
-  stops. Quit waits at most 250 ms, for local disk only. The next run sends
+- **Batched.** Events go out 20 at a time or 30 s after the last send,
+  never one request per event.
+- **Spool, not a blocking flush.** At quit, `app_session_ended` and every
+  unsent event (a batch still in flight included) are written to
+  `<data_local_dir>/filex/analytics-spool.jsonl` (temp file plus rename).
+  The worker never holds its state lock across a POST, so quit and opt-out
+  touch local disk only and never wait on the network. The next run sends
   the spool first, so an offline session isn't lost either. Turning sharing
   off discards the buffer and deletes the spool and install ID. A launch
   without consent deletes them too.
