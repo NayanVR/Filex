@@ -34,11 +34,17 @@ Learn what to improve without collecting anything personal:
    bare file names (`taxes.pdf`), relative paths, emails and URLs.
    Other `tracing` fields (`path = %p.display()`) are never read.
 3. **Anonymous.** Events are sent with `process_person_profile: false`, so
-   PostHog keeps no person profile. The `distinct_id` is a random UUIDv4
-   install ID (`<data_local_dir>/filex/analytics-id`). It is never derived
-   from the machine, user or hardware, and it is **deleted when the user
-   turns sharing off**, so opting back in is a new, unlinked identity. A
-   per-process random `session_id` groups one run.
+   PostHog keeps no person profile. The `distinct_id` is one ID per
+   machine + OS account: SHA-256 of a filex-only salt, the OS machine ID
+   (macOS host UUID, Windows `MachineGuid`, Linux `/etc/machine-id`) and
+   the home directory path, shaped as a UUID (`identity.rs`,
+   `machine_id.rs`). The raw inputs never leave the process. Decided
+   2026-11-30 so unique-user counts survive reinstalls, a deleted data
+   folder and opt-out/opt-in. The cost, accepted: opting back in re-links
+   to the old history, and the ID is stable per device. Without an OS
+   machine ID it falls back to a random UUIDv4 in
+   `<data_local_dir>/filex/analytics-id` (that file also records the last
+   ID, for `new_install`). A per-process random `session_id` groups one run.
 4. **No location.** `$geoip_disable: true` on every event. The PostHog
    project **must** also have *Settings → Project → "Discard client IP
    data"* enabled, so the request IP is not stored at all (owner setup, below).
@@ -59,7 +65,7 @@ files keep their choice). It is **on by default (opt-out)**, as it was for
 Sentry. The Windows MSI seeds it from its Privacy page
 (`FILEX_CRASH_REPORTS=0` opts out unattended). Settings → Privacy → "Share
 anonymous usage data" turns it off, and the change applies immediately:
-collection stops, the buffer is dropped and the install ID is deleted.
+collection stops, the buffer is dropped and the ID file is deleted.
 Turning it on starts analytics live (off the UI thread) and drains queued
 crashes. Pressing *Send* in the feedback dialog is explicit consent for
 that one message, even with sharing off. It then goes under a throwaway ID.
@@ -131,7 +137,7 @@ fa::track(ev::FolderOpened { via, location, load_ms, entries, entries_bucket });
   The worker never holds its state lock across a POST, so quit and opt-out
   touch local disk only and never wait on the network. The next run sends
   the spool first, so an offline session isn't lost either. Turning sharing
-  off discards the buffer and deletes the spool and install ID. A launch
+  off discards the buffer and deletes the spool and ID file. A launch
   without consent deletes them too.
 - **Quota guard.** At most 2000 events of one name per session. The rest
   are counted in the summary's `dropped` tally, so a runaway loop shows up
@@ -168,7 +174,8 @@ when `navigate` returned early for the current folder.
 | `event.rs` | internal wire form (`Event`, `Prop`); crate-private constructors | always |
 | `wire.rs` | capture-v1 envelope, UUIDv7, super-properties, `SCHEMA_VERSION` | always |
 | `exception.rs` | `$exception` from crashes and logs, `scrub_text`, backtrace parsing | always |
-| `identity.rs` | install ID create/forget | always |
+| `identity.rs` | analytics ID (machine + account hash) | always |
+| `machine_id.rs` | OS machine ID, per OS | always |
 | `snapshot.rs` | settings → `settings_snapshot` and `setting_changed` | always |
 | `pipeline.rs` | worker, batching, retry, caps, summaries, spool, `LogTransport` | always |
 | `testing.rs` | thread-local `Capture` | always |

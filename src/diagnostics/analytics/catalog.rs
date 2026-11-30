@@ -474,7 +474,8 @@ events! {
     /// The first window opened.
     AppLaunched => "app_launched" {
         launch: LaunchKind,
-        /// This run created the install ID (first launch with sharing on).
+        /// No analytics ID was on disk: first launch with sharing on for this
+        /// machine + account (or its data folder was deleted).
         new_install: bool,
         /// Process start to first window.
         startup_ms: Duration,
