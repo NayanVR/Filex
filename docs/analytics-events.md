@@ -13,7 +13,7 @@ The first window opened.
 | Property | Type | Meaning |
 |---|---|---|
 | `launch` | default \| open_folder \| select_item \| this_pc \| foreign |  |
-| `new_install` | bool | This run created the install ID (first launch with sharing on). |
+| `new_install` | bool | No analytics ID was on disk: first launch with sharing on for this  machine + account (or its data folder was deleted). |
 | `startup_ms` | ms | Process start to first window. |
 | `onboarding_pending` | bool | The welcome flow will run. |
 

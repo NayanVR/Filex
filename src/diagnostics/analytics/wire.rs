@@ -82,7 +82,7 @@ fn posthog_os_name(os: &str) -> &'static str {
 /// Everything about this process the envelope needs besides the event.
 #[derive(Debug, Clone)]
 pub struct Identity {
-    /// The random install ID (see [`super::identity`]).
+    /// The analytics ID, one per machine + OS account ([`super::identity`]).
     pub distinct_id: String,
     /// A random per-process ID, so PostHog can stitch a run's events.
     pub session_id: String,

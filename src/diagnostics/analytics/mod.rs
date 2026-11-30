@@ -13,7 +13,8 @@
 //! - Error text (panics, `error!` logs) and feedback pass
 //!   [`exception::scrub_text`] before they leave.
 //! - Events are anonymous (`process_person_profile: false`) and keyed by a
-//!   random install ID that is deleted on opt-out ([`identity`]).
+//!   salted hash of machine + OS account ([`identity`]); the raw
+//!   machine ID never leaves the process.
 //!
 //! **Gating:** nothing is sent unless the build has the `analytics`
 //! feature *and* a PostHog key (`FILEX_POSTHOG_KEY`) *and* the user's
@@ -29,6 +30,7 @@ pub mod catalog;
 pub mod event;
 pub mod exception;
 pub mod identity;
+mod machine_id;
 #[cfg(feature = "analytics")]
 pub mod layer;
 pub mod pipeline;
@@ -64,7 +66,7 @@ struct Handle {
 /// What [`init`] learned, for the `app_launched` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Started {
-    /// The install ID was minted this run (first launch with sharing on).
+    /// No analytics ID was on disk (first launch with sharing on).
     pub new_install: bool,
 }
 
@@ -233,7 +235,7 @@ fn stop() {
     }
 }
 
-/// Delete the install ID and the spool.
+/// Delete the ID file and the spool.
 fn forget_local_state() {
     if let Some(path) = identity::default_path() {
         identity::forget(&path);

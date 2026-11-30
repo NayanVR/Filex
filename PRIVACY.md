@@ -22,9 +22,13 @@ to [PostHog](https://posthog.com) ([privacy policy](https://posthog.com/privacy)
 
 Filex never sends file or folder names, paths, search text, tags, the
 contents of files, your user name, your computer name or your email address.
-Data is anonymous: it is tied to a random ID created for this install, not to
-you or your computer. That ID is deleted when you turn sharing off, so
-turning it back on starts a new, unconnected one. Filex tells PostHog not to
+Data is anonymous: it is tied to an ID made by scrambling (hashing) your
+computer's built-in machine ID together with your user account, so each
+computer + account counts once. The machine ID itself, your user name and
+your account's folder never leave your computer, and the ID can't be turned
+back into them. Because it is made the same way each time, the ID stays the
+same across reinstalls and if you turn sharing off and on again. While
+sharing is off, nothing is sent. Filex tells PostHog not to
 look up your location, and our PostHog project is set to discard IP
 addresses. PostHog still sees the network connection, like any web request. The background index service
 (`filex-indexd`) contains no reporting code at all.
