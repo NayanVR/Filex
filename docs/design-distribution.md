@@ -254,7 +254,7 @@ Ordered so each block is independently testable and lands one concern.
    above the status bar; wording is in tested pure functions (5 tests).
    macOS/Linux run a notice-only manifest check on launch
    (`check_for_newer_version` — no artifact download; the package manager
-   installs) and show the banner: macOS copies `brew upgrade filex`, Linux
+   installs) and show the banner: macOS copies `brew upgrade NayanVR/filex/filex`, Linux
    opens the releases page. Off the latency-critical paths (a detached
    background task, mirroring `spawn_drive_refresh`). `UPDATE_MANIFEST_URL`
    is an empty placeholder → the check no-ops until block 5.

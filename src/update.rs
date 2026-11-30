@@ -1053,13 +1053,13 @@ mod tests {
     fn banner_run_command_offers_copy() {
         let status = UpdateStatus::Available {
             version: "1.4.0".into(),
-            affordance: UpdateAffordance::RunCommand("brew upgrade filex".into()),
+            affordance: UpdateAffordance::RunCommand("brew upgrade NayanVR/filex/filex".into()),
         };
         let content = banner_content(&status).unwrap();
         assert_eq!(content.message, "Filex 1.4.0 is available");
         assert_eq!(
             content.action_label.as_deref(),
-            Some("Copy “brew upgrade filex”")
+            Some("Copy “brew upgrade NayanVR/filex/filex”")
         );
     }
 

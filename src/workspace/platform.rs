@@ -430,7 +430,7 @@ pub(super) fn native_window(window: &gpui::Window) -> Option<isize> {
 pub(super) fn update_affordance() -> filex::update::UpdateAffordance {
     #[cfg(target_os = "macos")]
     {
-        filex::update::UpdateAffordance::RunCommand("brew upgrade filex".to_string())
+        filex::update::UpdateAffordance::RunCommand("brew upgrade NayanVR/filex/filex".to_string())
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
