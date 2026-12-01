@@ -334,7 +334,6 @@ impl Workspace {
                                 .flatten()
                                 .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()))
                                 .map(|entry| entry.path())
-                                .take(filex::magic::MAX_PLAN_OPS + 1)
                                 .collect()
                         }
                     };

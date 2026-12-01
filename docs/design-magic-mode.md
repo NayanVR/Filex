@@ -586,7 +586,9 @@ of `docs/design-search-ranking.md`.
 - **Plan size is capped** at `magic::MAX_PLAN_OPS` (1000). The bound is
   about reviewability, not executor capacity: the preview is the first
   line of defense against a mis-parse, and nobody inspects ten thousand
-  rows before confirming.
+  rows before confirming. Organize is exempt: its set is one folder's
+  own files (not a search a mis-parse could widen), every move stays in
+  that folder, and a real Downloads folder holds thousands.
 - **Conflict handling is not reimplemented here.** A plan may name an
   occupied destination; `ops` already answers that (refuse, or retarget
   via `next_free_name`) and paste/drag already drive it.

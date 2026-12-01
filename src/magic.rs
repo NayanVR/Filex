@@ -921,7 +921,10 @@ pub fn build(command: &Command, matches: &[PathBuf], ctx: &PlanContext) -> Resul
     if matches.is_empty() {
         return Err(PlanError::NoMatches);
     }
-    if matches.len() > MAX_PLAN_OPS {
+    // Organize is exempt: its set is one folder's own files, fixed by the
+    // folder rather than a search a mis-parse could widen, and every op
+    // stays inside that folder. A real Downloads folder runs to thousands.
+    if matches.len() > MAX_PLAN_OPS && !matches!(command.action, Action::Organize(_)) {
         return Err(PlanError::TooMany(matches.len()));
     }
     let mut matches = matches.to_vec();
@@ -1560,6 +1563,12 @@ mod tests {
             build(&command, &many, &context),
             Err(PlanError::TooMany(MAX_PLAN_OPS + 1))
         );
+
+        // Regression: organizing a folder of more loose files than the
+        // cap (a real Downloads) was refused with no way to narrow it.
+        let organize = explicit("organize by type").unwrap();
+        let plan = build(&organize, &many, &context).unwrap();
+        assert_eq!(plan.ops.len(), MAX_PLAN_OPS + 1);
     }
 
     #[test]
