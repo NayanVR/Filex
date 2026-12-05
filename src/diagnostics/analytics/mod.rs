@@ -30,9 +30,9 @@ pub mod catalog;
 pub mod event;
 pub mod exception;
 pub mod identity;
-mod machine_id;
 #[cfg(feature = "analytics")]
 pub mod layer;
+mod machine_id;
 pub mod pipeline;
 pub mod schema;
 pub mod snapshot;

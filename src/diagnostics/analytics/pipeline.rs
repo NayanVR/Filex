@@ -13,8 +13,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -630,7 +630,10 @@ pub(crate) mod tests {
         for name in ["e1", "e2", "e3", "e4", "e5"] {
             lock(&state).push(*pending(name));
         }
-        assert_eq!(names(lock(&state).buf.make_contiguous()), ["e3", "e4", "e5"]);
+        assert_eq!(
+            names(lock(&state).buf.make_contiguous()),
+            ["e3", "e4", "e5"]
+        );
         assert!(flush(&state, true));
         assert_eq!(rec.bodies.lock().unwrap().len(), 2, "batches of two");
     }
@@ -680,7 +683,10 @@ pub(crate) mod tests {
         handle.join().unwrap();
         let bodies = rec.bodies.lock().unwrap();
         assert_eq!(bodies.len(), 1);
-        assert_eq!(names(bodies[0]["batch"].as_array().unwrap()), ["a", "b", "c"]);
+        assert_eq!(
+            names(bodies[0]["batch"].as_array().unwrap()),
+            ["a", "b", "c"]
+        );
     }
 
     /// Blocks every POST until released, like a dead network.
@@ -719,7 +725,13 @@ pub(crate) mod tests {
             },
             spool,
         });
-        let state = Worker::new(shared, Limits { batch: 1, ..quick() });
+        let state = Worker::new(
+            shared,
+            Limits {
+                batch: 1,
+                ..quick()
+            },
+        );
         let (tx, _handle) = spawn(&state);
         tx.send(Msg::Event(pending("in_flight"))).unwrap();
         entered.recv().unwrap();

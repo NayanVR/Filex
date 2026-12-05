@@ -63,7 +63,11 @@ pub fn run_picker() {
     let consent = filex::settings::default_settings_file()
         .and_then(|file| filex::settings::Settings::load(&file).ok())
         .is_some_and(|s| s.share_diagnostics);
-    let _ = SESSION.set((picker_mode(request.mode), std::time::Instant::now(), consent));
+    let _ = SESSION.set((
+        picker_mode(request.mode),
+        std::time::Instant::now(),
+        consent,
+    ));
     gpui_platform::application()
         .with_assets(ui::assets::Assets)
         .run(move |cx: &mut App| {

@@ -229,8 +229,7 @@ impl Workspace {
         };
         if jobs_touch(&self.jobs, &mount) {
             self.notice = Some(
-                format!("Can’t {verb} {label} while files are being copied or moved there")
-                    .into(),
+                format!("Can’t {verb} {label} while files are being copied or moved there").into(),
             );
             cx.notify();
             return;
