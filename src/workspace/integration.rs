@@ -46,6 +46,14 @@ impl Workspace {
                     }
                 })
                 .await;
+            fa::track(ev::IntegrationChanged {
+                integration: match which {
+                    Integration::DefaultExplorer => ev::IntegrationKind::DefaultExplorer,
+                    Integration::Dialogs => ev::IntegrationKind::Dialogs,
+                },
+                on,
+                ok: result.is_ok(),
+            });
             this.update(cx, |this, cx| {
                 if let Err(err) = result {
                     tracing::warn!("integration change failed: {err:#}");

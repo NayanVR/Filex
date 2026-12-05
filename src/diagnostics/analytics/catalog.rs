@@ -218,6 +218,32 @@ labels! {
         Refresh = "refresh",
     }
 
+    /// Which Open/Save dialog the picker served.
+    pub enum PickerMode {
+        OpenFile = "open_file",
+        SaveFile = "save_file",
+        PickFolder = "pick_folder",
+    }
+
+    /// How a picker dialog ended.
+    pub enum PickerOutcome {
+        Picked = "picked",
+        Cancelled = "cancelled",
+    }
+
+    /// An opt-in OS integration (Settings › Integration).
+    pub enum IntegrationKind {
+        DefaultExplorer = "default_explorer",
+        Dialogs = "dialogs",
+    }
+
+    /// How a Connect to Server attempt ended.
+    pub enum ConnectOutcome {
+        Connected = "connected",
+        Cancelled = "cancelled",
+        Failed = "failed",
+    }
+
     /// A tab being opened or closed.
     pub enum TabAction {
         Opened = "opened",
@@ -695,6 +721,35 @@ events! {
     /// A top-bar navigation button was clicked.
     ToolbarButtonClicked => "toolbar_button_clicked" {
         action: ToolbarAction,
+    }
+
+    /// An Open/Save dialog served by filex (its own process) closed.
+    PickerClosed => "picker_closed" {
+        mode: PickerMode,
+        outcome: PickerOutcome,
+        /// Files or folders returned (0 when cancelled).
+        items: usize,
+        /// Dialog open to close.
+        duration_ms: Duration,
+    }
+
+    /// Which opt-in OS integrations are on, at launch (only on platforms
+    /// that offer them).
+    IntegrationStatus => "integration_status" {
+        default_explorer: bool,
+        dialogs: bool,
+    }
+
+    /// An OS integration was switched in Settings.
+    IntegrationChanged => "integration_changed" {
+        integration: IntegrationKind,
+        on: bool,
+        ok: bool,
+    }
+
+    /// A Connect to Server attempt finished (the address is never sent).
+    ServerConnect => "server_connect" {
+        outcome: ConnectOutcome,
     }
 
     /// A tab was opened or closed.

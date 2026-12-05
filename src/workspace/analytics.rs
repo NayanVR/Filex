@@ -34,8 +34,20 @@ pub(super) fn track_launch(
         startup_ms: startup,
         onboarding_pending: settings.is_some_and(|s| s.onboarding_pending),
     });
+    fa::track_screen();
     if let Some(settings) = settings {
         fa::track(fa::snapshot::snapshot(settings));
+    }
+    let support = filex::shell_integration::support();
+    if support.default_explorer || support.dialogs {
+        // A registry read: off the UI thread.
+        std::thread::spawn(|| {
+            let status = filex::shell_integration::status();
+            fa::track(ev::IntegrationStatus {
+                default_explorer: status.default_explorer,
+                dialogs: status.dialogs,
+            });
+        });
     }
 }
 

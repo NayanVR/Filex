@@ -78,6 +78,9 @@ impl Event {
 pub mod names {
     pub const EXCEPTION: &str = "$exception";
     pub const FEEDBACK_SUBMITTED: &str = "feedback_submitted";
+    /// PostHog's built-in Active users / DAU / sessions tiles count only
+    /// `$screen` and `$pageview`; one per window open feeds them.
+    pub const SCREEN: &str = "$screen";
 }
 
 #[cfg(test)]

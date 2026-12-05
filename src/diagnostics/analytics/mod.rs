@@ -187,6 +187,41 @@ pub fn track<E: AnalyticsEvent>(event: E) {
     ))));
 }
 
+/// A `$screen` view of the main window, for PostHog's built-in user and
+/// session tiles. The screen name is a fixed label, never runtime text.
+pub fn track_screen() {
+    let mut props = serde_json::Map::new();
+    props.insert("$screen_name".into(), "main".into());
+    track_raw(names::SCREEN, props);
+}
+
+/// Record one event from a process that must not use the network (the
+/// picker). It is appended to the pending file, which the main app sends
+/// at its next start. No-op without consent or a configured transport.
+/// Small local file I/O: call it where a short block is acceptable.
+pub fn record_offline<E: AnalyticsEvent>(
+    app: &'static str,
+    version: &'static str,
+    consent: bool,
+    event: E,
+) {
+    let event = Event::typed(&event);
+    if testing::capture(&event) || !consent || transport().is_none() {
+        return;
+    }
+    let (Some(id_path), Some(spool)) = (identity::default_path(), pipeline::default_spool_path())
+    else {
+        return;
+    };
+    let identity = Identity {
+        distinct_id: identity::load_or_create(&id_path).id,
+        session_id: wire::uuid_v4(wire::random_bytes()),
+    };
+    let pending = Pending::new(event, wire::random_bytes());
+    let wire = wire::wire_event(&pending, &identity, &SuperProps { app, version });
+    pipeline::append_pending(&pipeline::pending_path(&spool), &wire);
+}
+
 /// Bump an aggregate counter (reported in `usage_summary` /
 /// `app_session_ended`), for things too frequent to send one by one.
 pub fn count(key: &'static str) {
@@ -195,7 +230,6 @@ pub fn count(key: &'static str) {
 
 /// Queue an event whose properties were built by [`exception`] (already
 /// scrubbed). Crate-private: product code goes through [`track`].
-#[cfg_attr(not(feature = "analytics"), allow(dead_code))]
 pub(crate) fn track_raw(name: &'static str, props: serde_json::Map<String, serde_json::Value>) {
     if !is_running() {
         return;
@@ -241,6 +275,7 @@ fn forget_local_state() {
         identity::forget(&path);
     }
     if let Some(path) = pipeline::default_spool_path() {
+        let _ = std::fs::remove_file(pipeline::pending_path(&path));
         let _ = std::fs::remove_file(path);
     }
 }
@@ -372,6 +407,7 @@ mod tests {
         track(catalog::ToolbarButtonClicked {
             action: catalog::ToolbarAction::Parent,
         });
+        track_screen();
         let (reply, flushed) = channel();
         send(Msg::Flush(reply));
         assert!(flushed.recv().unwrap());
@@ -379,8 +415,10 @@ mod tests {
         assert!(!is_enabled());
         // Without a spool path the session summary is simply not kept.
         let events = rec.events();
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
         assert_eq!(events[0]["event"], "toolbar_button_clicked");
+        assert_eq!(events[1]["event"], "$screen");
+        assert_eq!(events[1]["properties"]["$screen_name"], "main");
         assert_eq!(events[0]["properties"]["action"], "parent");
         assert_eq!(events[0]["properties"]["$app_version"], "1.2.3");
         assert_eq!(

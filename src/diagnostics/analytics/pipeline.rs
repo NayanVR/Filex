@@ -130,6 +130,35 @@ pub fn default_spool_path() -> Option<PathBuf> {
     )
 }
 
+/// Events recorded by a process that never sends (the picker), next to
+/// `spool`: `analytics-pending.jsonl`. A worker with a spool takes it too.
+pub fn pending_path(spool: &Path) -> PathBuf {
+    spool.with_file_name("analytics-pending.jsonl")
+}
+
+/// The pending file stops growing past this, in case the main app never
+/// runs again to send it.
+const PENDING_MAX_BYTES: u64 = 256 * 1024;
+
+/// Append one wire event as a JSON line. Each call is a single small
+/// `O_APPEND` write, so concurrent pickers don't interleave lines.
+pub fn append_pending(path: &Path, event: &Value) {
+    use std::io::Write as _;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > PENDING_MAX_BYTES) {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(format!("{event}\n").as_bytes());
+    }
+}
+
 /// Read and delete the spool: one wire event per line. A torn or corrupt
 /// line is skipped. Assumes the file is only ever written by
 /// [`write_spool`] of this or an earlier build.
@@ -224,7 +253,10 @@ impl Worker {
 /// `interval` after the last flush, never one request per event.
 pub fn run(rx: Receiver<Msg>, state: State) {
     let spool = lock(&state).shared.spool.clone();
-    let spooled = spool.as_deref().map(take_spool).unwrap_or_default();
+    let mut spooled = spool.as_deref().map(take_spool).unwrap_or_default();
+    if let Some(spool) = spool.as_deref() {
+        spooled.extend(take_spool(&pending_path(spool)));
+    }
     {
         let mut w = lock(&state);
         for event in spooled.into_iter().rev() {
@@ -486,6 +518,23 @@ pub(crate) mod tests {
 
     fn names(events: &[Value]) -> Vec<&str> {
         events.iter().filter_map(|e| e["event"].as_str()).collect()
+    }
+
+    #[test]
+    fn pending_events_are_sent_by_the_next_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = dir.path().join("spool.jsonl");
+        let pending = pending_path(&spool);
+        append_pending(&pending, &serde_json::json!({"event": "picker_closed"}));
+        append_pending(&pending, &serde_json::json!({"event": "picker_closed"}));
+        let rec = Arc::new(Recorder::default());
+        let state = Worker::new(shared(rec.clone(), Some(spool)), quick());
+        let (tx, worker) = spawn(&state);
+        assert!(flushed(&tx));
+        drop(tx);
+        worker.join().unwrap();
+        assert_eq!(names(&rec.events()), ["picker_closed", "picker_closed"]);
+        assert!(!pending.exists());
     }
 
     #[test]

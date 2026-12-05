@@ -196,6 +196,13 @@ impl Workspace {
         let Some(dialog) = self.connect.as_mut() else {
             return;
         };
+        fa::track(ev::ServerConnect {
+            outcome: match &result {
+                Ok(_) => ev::ConnectOutcome::Connected,
+                Err(ConnectError::Cancelled) => ev::ConnectOutcome::Cancelled,
+                Err(ConnectError::Failed(_)) => ev::ConnectOutcome::Failed,
+            },
+        });
         if let Some(path) = dialog.state.finish(attempt, result) {
             self.connect = None;
             window.focus(&self.focus_handle, cx);

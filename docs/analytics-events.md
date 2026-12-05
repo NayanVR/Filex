@@ -263,6 +263,44 @@ A top-bar navigation button was clicked.
 |---|---|---|
 | `action` | back \| forward \| parent \| refresh |  |
 
+## `picker_closed`
+
+An Open/Save dialog served by filex (its own process) closed.
+
+| Property | Type | Meaning |
+|---|---|---|
+| `mode` | open_file \| save_file \| pick_folder |  |
+| `outcome` | picked \| cancelled |  |
+| `items` | int | Files or folders returned (0 when cancelled). |
+| `duration_ms` | ms | Dialog open to close. |
+
+## `integration_status`
+
+Which opt-in OS integrations are on, at launch (only on platforms that offer them).
+
+| Property | Type | Meaning |
+|---|---|---|
+| `default_explorer` | bool |  |
+| `dialogs` | bool |  |
+
+## `integration_changed`
+
+An OS integration was switched in Settings.
+
+| Property | Type | Meaning |
+|---|---|---|
+| `integration` | default_explorer \| dialogs |  |
+| `on` | bool |  |
+| `ok` | bool |  |
+
+## `server_connect`
+
+A Connect to Server attempt finished (the address is never sent).
+
+| Property | Type | Meaning |
+|---|---|---|
+| `outcome` | connected \| cancelled \| failed |  |
+
 ## `tab_changed`
 
 A tab was opened or closed.

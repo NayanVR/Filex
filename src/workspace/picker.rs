@@ -20,6 +20,19 @@ impl gpui::Global for PickerProcess {}
 /// also write `Cancelled`.
 static RESPONDED: AtomicBool = AtomicBool::new(false);
 
+/// What the `picker_closed` event needs, fixed at start: the dialog kind,
+/// when it opened, and whether the user shares analytics.
+static SESSION: std::sync::OnceLock<(ev::PickerMode, std::time::Instant, bool)> =
+    std::sync::OnceLock::new();
+
+fn picker_mode(mode: PickMode) -> ev::PickerMode {
+    match mode {
+        PickMode::OpenFile => ev::PickerMode::OpenFile,
+        PickMode::SaveFile => ev::PickerMode::SaveFile,
+        PickMode::PickFolder => ev::PickerMode::PickFolder,
+    }
+}
+
 pub(super) struct PickerState {
     pub(super) request: PickRequest,
     pub(super) filter_index: usize,
@@ -47,6 +60,10 @@ pub fn run_picker() {
         }
     };
     tracing::info!(mode = ?request.mode, "picker starting");
+    let consent = filex::settings::default_settings_file()
+        .and_then(|file| filex::settings::Settings::load(&file).ok())
+        .is_some_and(|s| s.share_diagnostics);
+    let _ = SESSION.set((picker_mode(request.mode), std::time::Instant::now(), consent));
     gpui_platform::application()
         .with_assets(ui::assets::Assets)
         .run(move |cx: &mut App| {
@@ -97,6 +114,25 @@ fn read_request() -> anyhow::Result<PickRequest> {
 fn respond(response: &PickResponse) {
     if RESPONDED.swap(true, Ordering::SeqCst) {
         return;
+    }
+    // The picker never uses the network: the event waits on disk for the
+    // main app. One small append, as the process exits.
+    if let Some(&(mode, opened, consent)) = SESSION.get() {
+        let (outcome, items) = match response {
+            PickResponse::Picked { paths, .. } => (ev::PickerOutcome::Picked, paths.len()),
+            PickResponse::Cancelled => (ev::PickerOutcome::Cancelled, 0),
+        };
+        fa::record_offline(
+            "filex",
+            env!("CARGO_PKG_VERSION"),
+            consent,
+            ev::PickerClosed {
+                mode,
+                outcome,
+                items,
+                duration_ms: opened.elapsed(),
+            },
+        );
     }
     let mut out = std::io::stdout().lock();
     if let Ok(line) = serde_json::to_string(response) {

@@ -119,6 +119,8 @@ pub fn wire_event(pending: &Pending, identity: &Identity, sup: &SuperProps) -> V
     if let Some(raw) = &pending.raw_props {
         properties.extend(raw.clone());
     }
+    // PostHog's session tiles read the property, not the top-level field.
+    properties.insert("$session_id".into(), identity.session_id.clone().into());
     json!({
         "event": pending.event.name,
         "uuid": pending.uuid,
@@ -240,6 +242,7 @@ mod tests {
         assert_eq!(wire["event"], "folder_opened");
         assert_eq!(wire["distinct_id"], "install");
         assert_eq!(wire["session_id"], "session");
+        assert_eq!(wire["properties"]["$session_id"], "session");
         assert_eq!(wire["options"]["process_person_profile"], false);
         assert_eq!(wire["properties"]["via"], "up");
         assert_eq!(wire["properties"]["$app_version"], "9.9.9");

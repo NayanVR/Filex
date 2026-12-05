@@ -139,6 +139,10 @@ fa::track(ev::FolderOpened { via, location, load_ms, entries, entries_bucket });
   the spool first, so an offline session isn't lost either. Turning sharing
   off discards the buffer and deletes the spool and ID file. A launch
   without consent deletes them too.
+- **Picker events wait for the app.** The Open/Save picker process never
+  uses the network. It appends `picker_closed` to
+  `analytics-pending.jsonl` beside the spool (capped at 256 KB), and the
+  main app's worker sends it with the spool at its next start.
 - **Quota guard.** At most 2000 events of one name per session. The rest
   are counted in the summary's `dropped` tally, so a runaway loop shows up
   instead of burning the quota.
