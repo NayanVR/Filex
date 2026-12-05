@@ -190,17 +190,9 @@ impl Workspace {
     /// and when the active type filter accepts their name. Everything
     /// shows when not picking.
     pub(super) fn picker_shows(&self, name: &str, is_dir: bool) -> bool {
-        let Some(picker) = &self.picker else {
-            return true;
-        };
-        if is_dir {
-            return true;
-        }
-        picker.request.mode != PickMode::PickFolder
-            && picker
-                .request
-                .filter(picker.filter_index)
-                .is_none_or(|filter| filter.matches(name))
+        self.picker.as_ref().is_none_or(|picker| {
+            shows_in_picker(&picker.request, picker.filter_index, name, is_dir)
+        })
     }
 
     /// Apply [`Self::picker_shows`] to a folder listing.
@@ -312,33 +304,11 @@ impl Workspace {
 
     fn confirm_open(&self) -> Confirm {
         let multiple = self.picker.as_ref().is_some_and(|p| p.request.multiple);
-        let selected = self.picker_selection();
-        // One folder selected: go into it, as Enter does in the system dialog.
-        if let [(dir, true)] = selected.as_slice() {
-            return Confirm::Navigate(dir.clone());
-        }
-        let files: Vec<PathBuf> = selected
-            .into_iter()
-            .filter(|(_, is_dir)| !is_dir)
-            .map(|(path, _)| path)
-            .collect();
-        match files.len() {
-            0 => Confirm::Nothing,
-            n if n > 1 && !multiple => Confirm::Error("Select one file.".into()),
-            _ => Confirm::Done(files),
-        }
+        decide_open(&self.picker_selection(), multiple)
     }
 
     fn confirm_folder(&self) -> Confirm {
-        let selected = self.picker_selection();
-        let dir = match selected.as_slice() {
-            [(dir, true)] => dir.clone(),
-            _ => self.cwd.clone(),
-        };
-        if filex::drives::is_this_pc(&dir) {
-            return Confirm::Error("Choose a folder or drive.".into());
-        }
-        Confirm::Done(vec![dir])
+        decide_folder(&self.picker_selection(), &self.cwd)
     }
 
     fn confirm_save(&self, cx: &App) -> Confirm {
@@ -659,7 +629,54 @@ impl Workspace {
     }
 }
 
+/// Whether a row belongs in the picker's lists for `request` with type
+/// filter `filter_index` active: folders always; files only outside folder
+/// mode and when the filter (if any) accepts `name`.
+fn shows_in_picker(request: &PickRequest, filter_index: usize, name: &str, is_dir: bool) -> bool {
+    if is_dir {
+        return true;
+    }
+    request.mode != PickMode::PickFolder
+        && request
+            .filter(filter_index)
+            .is_none_or(|filter| filter.matches(name))
+}
+
+/// Open-mode confirm on `selected` (path, is_dir) rows: one folder alone
+/// navigates into it, as Enter does in the system dialog; otherwise the
+/// selected files are returned (folders dropped), at most one unless
+/// `multiple`.
+fn decide_open(selected: &[(PathBuf, bool)], multiple: bool) -> Confirm {
+    if let [(dir, true)] = selected {
+        return Confirm::Navigate(dir.clone());
+    }
+    let files: Vec<PathBuf> = selected
+        .iter()
+        .filter(|(_, is_dir)| !is_dir)
+        .map(|(path, _)| path.clone())
+        .collect();
+    match files.len() {
+        0 => Confirm::Nothing,
+        n if n > 1 && !multiple => Confirm::Error("Select one file.".into()),
+        _ => Confirm::Done(files),
+    }
+}
+
+/// Select Folder confirm: the one selected folder, else the current
+/// folder `cwd`. "This PC" is not a folder and is rejected.
+fn decide_folder(selected: &[(PathBuf, bool)], cwd: &Path) -> Confirm {
+    let dir = match selected {
+        [(dir, true)] => dir.clone(),
+        _ => cwd.to_path_buf(),
+    };
+    if filex::drives::is_this_pc(&dir) {
+        return Confirm::Error("Choose a folder or drive.".into());
+    }
+    Confirm::Done(vec![dir])
+}
+
 /// What the confirm button does with the current state.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Confirm {
     Done(Vec<PathBuf>),
     Navigate(PathBuf),
@@ -667,4 +684,136 @@ enum Confirm {
     Check(PathBuf),
     Error(String),
     Nothing,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filex::picker::FileFilter;
+
+    fn request(mode: PickMode) -> PickRequest {
+        PickRequest {
+            version: filex::picker::PROTOCOL_VERSION,
+            mode,
+            multiple: false,
+            title: None,
+            ok_label: None,
+            folder: None,
+            file_name: None,
+            filters: vec![
+                FileFilter {
+                    name: "Images".into(),
+                    patterns: vec!["*.png".into()],
+                },
+                FileFilter {
+                    name: "All files".into(),
+                    patterns: vec!["*.*".into()],
+                },
+            ],
+            filter_index: 0,
+            default_extension: None,
+            confirm_overwrite: true,
+            owner: None,
+        }
+    }
+
+    fn row(path: &str, is_dir: bool) -> (PathBuf, bool) {
+        (PathBuf::from(path), is_dir)
+    }
+
+    #[test]
+    fn open_single_folder_navigates_into_it() {
+        assert_eq!(
+            decide_open(&[row("docs", true)], false),
+            Confirm::Navigate(PathBuf::from("docs"))
+        );
+    }
+
+    #[test]
+    fn open_with_nothing_or_only_folders_does_nothing() {
+        assert_eq!(decide_open(&[], false), Confirm::Nothing);
+        assert_eq!(
+            decide_open(&[row("a", true), row("b", true)], true),
+            Confirm::Nothing
+        );
+    }
+
+    #[test]
+    fn open_drops_folders_mixed_with_files() {
+        assert_eq!(
+            decide_open(&[row("docs", true), row("a.png", false)], false),
+            Confirm::Done(vec![PathBuf::from("a.png")])
+        );
+    }
+
+    #[test]
+    fn open_two_files_needs_multiple() {
+        let selected = [row("a.png", false), row("b.png", false)];
+        assert_eq!(
+            decide_open(&selected, false),
+            Confirm::Error("Select one file.".into())
+        );
+        assert_eq!(
+            decide_open(&selected, true),
+            Confirm::Done(vec![PathBuf::from("a.png"), PathBuf::from("b.png")])
+        );
+    }
+
+    #[test]
+    fn folder_returns_the_single_selected_folder() {
+        assert_eq!(
+            decide_folder(&[row("docs", true)], Path::new("home")),
+            Confirm::Done(vec![PathBuf::from("docs")])
+        );
+    }
+
+    #[test]
+    fn folder_falls_back_to_cwd() {
+        let cwd = Path::new("home");
+        let expected = Confirm::Done(vec![cwd.to_path_buf()]);
+        assert_eq!(decide_folder(&[], cwd), expected);
+        assert_eq!(decide_folder(&[row("a.txt", false)], cwd), expected);
+        assert_eq!(
+            decide_folder(&[row("a", true), row("b", true)], cwd),
+            expected
+        );
+    }
+
+    #[test]
+    fn folder_rejects_this_pc() {
+        let this_pc = filex::drives::this_pc();
+        let rejected = Confirm::Error("Choose a folder or drive.".into());
+        assert_eq!(decide_folder(&[], &this_pc), rejected);
+        assert_eq!(
+            decide_folder(&[(this_pc.clone(), true)], Path::new("home")),
+            rejected
+        );
+    }
+
+    #[test]
+    fn directories_always_show() {
+        for mode in [PickMode::OpenFile, PickMode::SaveFile, PickMode::PickFolder] {
+            assert!(shows_in_picker(&request(mode), 0, "docs", true));
+        }
+    }
+
+    #[test]
+    fn files_hidden_in_folder_mode() {
+        let req = request(PickMode::PickFolder);
+        assert!(!shows_in_picker(&req, 0, "a.png", false));
+        assert!(!shows_in_picker(&req, 99, "a.png", false));
+    }
+
+    #[test]
+    fn files_follow_the_active_filter() {
+        let req = request(PickMode::OpenFile);
+        assert!(shows_in_picker(&req, 0, "a.png", false));
+        assert!(!shows_in_picker(&req, 0, "a.txt", false));
+        assert!(shows_in_picker(&req, 1, "a.txt", false));
+        // No filter at this index: everything shows.
+        assert!(shows_in_picker(&req, 99, "a.txt", false));
+        let mut no_filters = request(PickMode::SaveFile);
+        no_filters.filters.clear();
+        assert!(shows_in_picker(&no_filters, 0, "a.txt", false));
+    }
 }
