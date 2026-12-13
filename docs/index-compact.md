@@ -156,6 +156,226 @@ its compression ratio must not be generalized to every live filesystem. The
 benchmarks use warm filesystem caches and do not represent cold-device latency
 or the full UI/watchers workload.
 
+## Linux qualification runs, December 13, 2026 (FIL-7)
+
+These are the FIL-7 release checks run on **Linux only**: an x86-64 cloud VM
+(4 vCPUs, 15 GiB RAM, no swap, virtio ext4 disk), release build of
+`dfd0e39`. They do **not** replace the macOS live-volume runs: there was no real user volume, no reboot, and no UI. The
+daemon was measured alone, driven over its real loopback IPC. Numbers are not
+directly comparable with the macOS/arm64 tables below; where a comparison is
+made, the platform difference is part of it.
+
+**Corpus.** `scripts/synth_tree.py --scale 1.75` writes a deterministic
+home-folder-shaped tree: 3,603,357 entries on disk, of which the daemon
+indexes **2,120,696** in 34,156 directories with its default exclusions
+(`node_modules`, `.git`, `target` and the rest of `DEFAULT_EXCLUDED_FOLDERS`).
+That is the size of the saved 2,129,454-entry corpus, but a harsher one:
+1,899,168 names (89%) are unique against 702,708 (33%), because about 1.3M
+entries are hash-named cache blobs and Maildir messages, and the inode/birth
+identity columns are real rather than zero. The segment is therefore
+**156,845,291 bytes (149.6 MiB)**, 74.0 bytes per entry, against 67.83 MiB for
+the saved corpus. The name mix most likely accounts for that, not a format
+regression (the format is unchanged since that table). It is still inside the
+450 MiB persistent-index gate.
+
+**Harness.** `scripts/qualify_linux.py` is the Linux stand-in for
+`scripts/profile.py` (which is macOS-only: libproc and System Events). It
+runs the daemon and its segment workers in cgroup-v1 groups, samples `/proc`
+every 0.5–1 s, and reads build results from the daemon's own "index
+generation published" log lines. "Daemon RSS" is the owner process; "with
+worker" is the group's resident set (anon + mapped file). This VM does not
+account its virtio disk per cgroup, so disk bytes are device-wide (nothing
+else ran). "Cold" means `sync; echo 3 > /proc/sys/vm/drop_caches` in the
+guest; the host's cache is out of reach, so cold reads here are likely faster
+than after a real reboot on physical storage.
+
+### Full-index startup and idle RSS
+
+Empty data directory, cold page cache, daemon started on the tree, then ten
+minutes untouched:
+
+| Measurement | Result | Gate (design-index-v2) |
+|---|---:|---|
+| IPC endpoint up | 0.06 s | |
+| Walk (2,120,697 records, 0 skipped) | 5.6 s | |
+| Index ready (walk + build + publish) | 25.9 s | |
+| Daemon CPU while indexing, owner / with worker | 116% / 170% | |
+| Daemon RSS peak while indexing | 364.4 MiB | |
+| Peak with worker (owner + segment worker resident) | 993 MiB | ≤ 1.5 GiB |
+| Idle CPU, 600 s | 0.2% | effectively 0% |
+| Idle RSS, last minute | **161.6 MiB** (157.0 anon, 4.6 file); 299 MiB after churn (FIL-85) | ≤ 250 MiB |
+| SIGTERM to exit | 0.11 s | |
+
+A daemon restarted on the existing index is slower to answer: the endpoint
+appears only after the segment is validated, **5.98 s** after launch with a
+cold cache (the warm lab load of the same segment is 5.8–6.3 s, so it is CPU,
+not I/O). Searches before then fail to connect (FIL-83).
+
+### Startup reconcile rewrites an unchanged index
+
+Every daemon start walks all roots and **rebuilds and republishes the whole
+base even when nothing changed**: on the unchanged tree each restart logged a
+`Reconcile` build of all 2,120,697 records (32–36 s, about 1.7 cores) and wrote
+a new 157 MB generation plus its spool (~350 MB device writes per start).
+Only subtree reconciles skip unchanged data. Filed as FIL-82.
+
+### Cold-cache queries
+
+Restart after `drop_caches`, wait for the startup reconcile, then for each of
+the 37 fixtures: drop caches, query once over IPC (cold), then best of five
+(warm). Times include IPC and result paths, not the UI debounce.
+
+| | p50 | p95 | max |
+|---|---:|---:|---:|
+| Cold page cache, per query | 3.25 ms | 50.24 ms | 51.98 ms |
+| Warm | 1.11 ms | 5.29 ms | 12.25 ms |
+
+The slowest cold queries are short, broad ones (`node`, `.git`, `cache`, `e`,
+`png`: 18–52 ms), which read the most cold pages; the first query after a cold
+restart took 2.29 ms. The worst cold query is a third of the 150 ms
+update-visibility budget; the design sets no separate cold-read gate.
+
+### Sustained compaction
+
+Two runs on the indexed 2.1M tree, simulating a machine that never goes quiet:
+a cache-like file write and delete every 2 s, a 5,000-file install every 10
+minutes (keeping the newest two), and a 30,000-file unpack deleted straight
+away every 30 minutes. One fixture query per second goes over IPC, so search
+latency can be split by whether a build is running.
+
+35-minute run (93,299 filesystem operations):
+
+| Measurement | Result | Gate |
+|---|---:|---|
+| Builds | 8: the startup reconcile (33.5 s), 5 delta flushes (0.03–0.38 s, 140–4,389 records), 1 `MergeDeltas` (3.27 s, 23,336 records), 1 full reconcile after the 30k unpack (36.4 s) | |
+| Daemon CPU average, owner / with worker | 2.6% / 3.3% | |
+| Device writes | 413 MiB (mostly the one full reconcile) | |
+| Daemon RSS average / peak | 270 / 568 MiB | |
+| Peak with worker | 1,383 MiB | ≤ 1.5 GiB |
+| Search p50 / p95 / p99, no build running | 2.63 / 7.59 / 13.53 ms (2,232 queries) | |
+| Search p50 / p95 / p99, during a build | 4.13 / 10.42 / 13.46 ms (41 queries) | |
+| p95 during build ÷ p95 otherwise | **1.37×** | < 2× |
+| Slowest query, errors | 43.16 ms, 0 errors | |
+| Settle (3 min after churn): CPU, RSS | 0.4%, **299 MiB** (224 anon) | ≤ 250 MiB |
+| SIGTERM to exit | 0.16 s | |
+
+65-minute run: only the build record from the daemon log survives. A harness bug
+crashed the run during its final cleanup, losing the samples and latencies; it
+was fixed before the 35-minute rerun. It shows 10 builds in 61 minutes:
+
+- 7 delta flushes, 0.04–1.85 s for 3,610–7,539 records.
+- 3 full reconciles of 33.6–36.4 s. Two ran back to back for the first 30k
+  unpack and its deletion; one followed the second unpack.
+
+Nothing was rebuilt between bursts. The FIL-27 back-to-back loop does not
+recur. The costs that remain:
+
+- Any burst over the 10,000-entry new-tree limit triggers a full reconcile
+  of every root, about 350 MiB written each time (FIL-82).
+- After churn, the daemon holds about 300 MiB instead of the 162 MiB it
+  used fresh (FIL-85).
+
+### Low memory and a larger corpus
+
+Hard memory caps via cgroup, no swap (anonymous memory over the cap is
+OOM-killed; file pages are reclaimed). `filex-index-lab` runs, plus the real
+daemon indexing the 2.1M tree:
+
+| Workload | Uncapped peak RSS | Succeeds at | Killed at |
+|---|---:|---:|---:|
+| Daemon first index, 2.1M (owner + worker) | 993 MiB | 1,152 MiB | 1,024 MiB |
+| Lab `compact-isolated`, 2.1M (old generation mapped) | 1,060 MiB | 1,280 MiB | 1,152 MiB |
+| Lab `mapped` query process, 2.1M | 315 MiB load, 169 MiB warm | 192 MiB | 128 MiB |
+| Lab `build-json`, 10.3M | 4,444 MiB | — | not run capped |
+| Lab `compact-isolated`, 10.3M | 4,443 MiB | — | 4,096 MiB |
+| Lab `mapped` query process, 10.3M | 1,312 MiB load, 639 MiB warm | 768 MiB | 512 MiB |
+
+When the cap is too small the daemon degrades safely but never indexes: at
+768–1,024 MiB the segment worker is OOM-killed on every attempt, the owner
+survives, status reports `index build incomplete: segment worker failed
+(signal: 9 (SIGKILL))`, and retries back off 30 → 60 → 120 → 240 s (FIL-20's
+cap). Nothing is searchable meanwhile.
+
+The 10.3M corpus is the same generator at `--records --scale 5` (no
+exclusions): 10,317,080 entries, a **655,442,741-byte (625 MiB)** segment,
+built in 53 s and compacted in 106.5 s. Builder peaks grow roughly linearly,
+at about 450–520 bytes per entry (491–524 at 2.1M, 451 at 10.3M), so at 10M a compaction needs over 4 GiB and the
+index exceeds the 450 MiB persistent gate. Design-index-v2 §19 names partial
+compaction as the step for that case; filed as FIL-84. Querying the 10.3M
+segment (lab, one run each): validated load 27.4–27.7 s; warm RSS 581–639 MiB;
+mixed p50 / p95 / p99 2.31 / 12.38 / 48.20 ms; typing 2.55 / 5.56 / 44.52 ms;
+slowest fixture p95 63.0 ms (`src`).
+
+### Query engine on the Linux corpus
+
+The lab on the daemon's own 2.1M segment, three runs each, same protocol as
+the September 28 table:
+
+| Measurement | Sep 28, macOS, saved corpus | Dec 13, Linux, synthetic corpus |
+|---|---:|---:|
+| One base segment | 67.83 MiB | 149.58 MiB |
+| Validated load, warm cache | 3.07–3.09 s | 5.79–6.25 s |
+| Warm query-process RSS | 71.75–72.28 MiB | 169.0–170.9 MiB |
+| Slowest fixture's p95 (`mapped`) | 4.23–4.48 ms | 10.69–19.96 ms (`src`) |
+| Mixed fixtures p50 | 1.15–1.17 ms | 0.43–0.45 ms |
+| Mixed fixtures p95 | 3.30–3.38 ms | 4.13–4.22 ms |
+| Mixed fixtures p99 | 4.15–4.32 ms | 10.37–10.63 ms |
+| Typing prefixes p50 | 1.49–1.54 ms | 0.28–0.30 ms |
+| Typing prefixes p95 | 2.85–2.97 ms | 3.98–4.32 ms |
+| Typing prefixes p99 | 6.05–6.22 ms | 6.92–7.87 ms |
+
+`compact-isolated` rebuilt the 2.1M segment byte-for-byte identically (`cmp`)
+in 21.5–22.0 s. The median is faster on this VM and the tail slower; the two
+runs differ in both machine and corpus, and the cause was not isolated.
+
+### Daemon side of the October 7 session (FIL-27)
+
+`qualify_linux.py scenario` repeats the daemon half of the 7 Oct scripted
+session: restart on the existing index with a cold cache, type six queries
+prefix by prefix (39 keystrokes, 120 ms apart), create and delete 40k files,
+then idle. There is no UI, so its columns and the navigation/100k-folder rows
+have no Linux counterpart.
+
+| Phase | 7 Oct daemon CPU / memory / read–write (macOS, `6da8774`) | Dec 13 daemon CPU / RSS avg–peak / read–write (Linux) |
+|---|---|---|
+| Launch + first 15 s | ~70% / 45 MB / 226 / 32 MB | 98% / 168–271 MiB / 660 / 0 MiB |
+| Search as you type | 73% / 67–79 MB / 235 / 32 MB | 237% / 220–264 MiB / 352 / 0 MiB |
+| 40k file churn | 96% / 64 MB / 9 / 0 MB | 69% / 291–482 MiB / 0 / 355 MiB |
+| Idle afterwards | 97% / 64 MB / 27 / 0 MB | 32% / 257–530 MiB / 0 / 333 MiB |
+| Idle, nothing pending | (never idled) | 0.2% / 162 MiB / 0 / 0 (startup run) |
+
+Search-as-you-type answered in p50 **2.71 ms**, p95 16.89 ms, max 24.91 ms over
+IPC, while the startup reconcile was building. The FIL-27 loop is gone: after
+a quiet period the daemon sits at 0.2% CPU (0.4% and 5 MiB written device-wide
+in the 3 minutes after the churn run). What remains busy in
+this session is the reconcile on every start (above) and the 40k churn, which
+exceeds the 10,000-entry new-tree limit and so falls back to a full reconcile
+(32.4 s, ~350 MiB written including the spool) that runs into the idle phase.
+Memory is higher than the 7 Oct column because this corpus is 2.1M entries
+with 1.9M unique names; that column's corpus size was not recorded.
+
+### Reproduce
+
+```sh
+cargo build --locked --release --no-default-features --features index-v2-lab \
+  --bin filex-index-lab --bin filex-indexd
+python3 scripts/synth_tree.py ~/fxq/home --scale 1.75
+sudo python3 scripts/qualify_linux.py startup  --root ~/fxq/home --data ~/fxq/data --idle 600 --cold
+sudo python3 scripts/qualify_linux.py cold     --root ~/fxq/home --data ~/fxq/data
+sudo python3 scripts/qualify_linux.py scenario --root ~/fxq/home --data ~/fxq/data --idle 90
+sudo python3 scripts/qualify_linux.py churn    --root ~/fxq/home --data ~/fxq/data --minutes 65 --settle 180
+python3 scripts/synth_tree.py /corpus --scale 5 --records c10m.jsonl
+target/release/filex-index-lab build-json c10m.jsonl c10m.fx2
+sudo python3 scripts/qualify_linux.py capped --limit-mb 1280 -- \
+  target/release/filex-index-lab compact-isolated SEGMENT OUT
+```
+
+Raw output is under `target/qualify/` (CSV samples and JSON summaries).
+
+Still owed for FIL-7 on macOS: the live-volume startup/idle RSS, cold queries
+after a real reboot, and `scripts/profile.py scenario --cold` / `watch` with
+the UI against a current release build.
+
 ## Indexed Magic retrieval, September 30, 2026
 
 Magic uses the search engine with exhaustive stopping rules. Its stream now

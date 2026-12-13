@@ -320,7 +320,10 @@ Windows and Linux library cross-checks pass; their runtime tests, GPUI builds an
 MSI install/uninstall jobs are configured in CI and have not been executed by this
 local session. A real version-upgrade MSI run, full live-volume startup/idle RSS,
 permission restoration, sustained compaction latency, cold-device queries and
-low-memory/large-corpus runs remain release checks. Native journal replay
+low-memory/large-corpus runs remain release checks. Linux-only versions of the startup/idle RSS,
+sustained compaction, cold-cache query and low-memory/large-corpus checks ran
+on 2026-12-13 (docs/index-compact.md, "Linux qualification runs"); the macOS
+live-volume runs are still owed. Native journal replay
 and battery/I/O scheduling are explicitly deferred by the revised design. Indexed
 file counts cover the base and its deltas; pending overlay changes join them at
 the next flush.
