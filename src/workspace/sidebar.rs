@@ -17,9 +17,7 @@ impl Workspace {
     pub(super) fn pin_favorite(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.settings.update(cx, |store, cx| {
             store.update(cx, |settings| {
-                if !settings.favorites.iter().any(|p| p == &path) {
-                    settings.favorites.push(path.clone());
-                }
+                settings.pin_favorite(path.clone());
             });
         });
     }
@@ -27,7 +25,7 @@ impl Workspace {
     pub(super) fn unpin_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
         let path = path.to_path_buf();
         self.settings.update(cx, |store, cx| {
-            store.update(cx, |settings| settings.favorites.retain(|p| p != &path));
+            store.update(cx, |settings| settings.unpin_favorite(&path));
         });
     }
 
@@ -35,16 +33,7 @@ impl Workspace {
     pub(super) fn move_favorite(&mut self, path: &Path, delta: isize, cx: &mut Context<Self>) {
         let path = path.to_path_buf();
         self.settings.update(cx, |store, cx| {
-            store.update(cx, |settings| {
-                let favorites = &mut settings.favorites;
-                if let Some(i) = favorites.iter().position(|p| p == &path) {
-                    let j = (i as isize + delta).clamp(0, favorites.len() as isize - 1) as usize;
-                    if i != j {
-                        let item = favorites.remove(i);
-                        favorites.insert(j, item);
-                    }
-                }
-            });
+            store.update(cx, |settings| settings.move_favorite(&path, delta));
         });
     }
 
@@ -59,14 +48,7 @@ impl Workspace {
 
     pub(super) fn toggle_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.settings.update(cx, |store, cx| {
-            store.update(cx, |settings| {
-                let sections = &mut settings.collapsed_sections;
-                if let Some(i) = sections.iter().position(|s| s == id) {
-                    sections.remove(i);
-                } else {
-                    sections.push(id.to_string());
-                }
-            });
+            store.update(cx, |settings| settings.toggle_section(id));
         });
     }
 
