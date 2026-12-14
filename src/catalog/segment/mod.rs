@@ -244,7 +244,7 @@ impl Segment {
                 *root_counts.entry(r).or_insert(0) += 1;
             }
         }
-        let ids = Column::indexed(ids);
+        let ids: Column<_> = ids.into();
         let parents: Column<_> = parents.into();
         let root_ids: Column<_> = root_ids.into();
         let devices: Column<_> = devices.into();
@@ -290,7 +290,7 @@ impl Segment {
         self.ids.is_empty()
     }
     pub fn slot(&self, id: u64) -> Option<usize> {
-        self.ids.binary_search(&id).ok()
+        self.ids.position_strict(id)
     }
     pub fn id(&self, slot: usize) -> u64 {
         self.ids.get(slot)
@@ -911,7 +911,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("segment.fx2");
         segment.save(&path).unwrap();
-        assert_eq!(&std::fs::read(&path).unwrap()[..8], b"FXSEG005");
+        assert_eq!(&std::fs::read(&path).unwrap()[..8], b"FXSEG006");
         let reopened = unsafe { Segment::open(&path) }.unwrap();
         for (slot, record) in records.iter().enumerate() {
             assert_eq!(&reopened.record(slot), record);

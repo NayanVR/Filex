@@ -153,20 +153,37 @@ impl Spellings {
     /// Callers have validated `k <= count(name)` and that case entries only
     /// belong to names with folded text.
     pub fn spelling<'a>(&'a self, name: u32, k: u32, folded: Option<&[u8]>) -> Cow<'a, [u8]> {
-        let i = self.names.binary_search(&name).expect("validated spelling");
-        let entry = self.entries.get((self.starts[i] + k - 1) as usize);
-        match entry[0] {
+        self.try_spelling(name, k, folded)
+            .expect("validated spelling")
+    }
+
+    /// `spelling` for entries that may not have been validated yet: `None`
+    /// for a missing entry or a case mask that does not fit `folded`.
+    pub fn try_spelling<'a>(
+        &'a self,
+        name: u32,
+        k: u32,
+        folded: Option<&[u8]>,
+    ) -> Option<Cow<'a, [u8]>> {
+        let i = self.names.binary_search(&name).ok()?;
+        let index = self.starts[i].checked_add(k.checked_sub(1)?)?;
+        if index >= self.starts[i + 1] {
+            return None;
+        }
+        let entry = self.entries.get(index as usize);
+        match *entry.first()? {
             CASE => {
-                let mut raw = folded.expect("validated case spelling").to_vec();
+                let mut raw = folded?.to_vec();
                 let mut positions = &entry[1..];
-                let mut at = 0;
+                let mut at = 0usize;
                 while !positions.is_empty() {
-                    at += strings::take(&mut positions).expect("validated spelling") as usize;
-                    raw[at] = raw[at].to_ascii_uppercase();
+                    at = at.checked_add(strings::take(&mut positions).ok()? as usize)?;
+                    let byte = raw.get_mut(at)?;
+                    *byte = byte.to_ascii_uppercase();
                 }
-                Cow::Owned(raw)
+                Some(Cow::Owned(raw))
             }
-            _ => Cow::Borrowed(&entry[1..]),
+            _ => Some(Cow::Borrowed(&entry[1..])),
         }
     }
 

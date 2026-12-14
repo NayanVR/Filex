@@ -18,6 +18,10 @@ impl BytePool {
     pub fn read(&self, range: Range<usize>) -> Cow<'_, [u8]> {
         Cow::Borrowed(&self.0[range])
     }
+    #[cfg(test)]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
     pub fn cursor(&self) -> Cursor<'_> {
         Cursor(self)
     }

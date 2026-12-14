@@ -3,7 +3,7 @@
 The compact index changes the representation rather than dropping search
 features. It preserves NFC/full case folding, original-name boundary unions,
 exact/prefix/boundary/substring rank, bounded fuzzy candidates, native names,
-64-bit identities, metadata filters and the WAL. Format 5 (December 2026, below)
+64-bit identities, metadata filters and the WAL. Formats 5–6 (December 2026, below)
 keeps one recovery generation; corruption falls back to a reconcile walk.
 
 ## Search unique names, not every character position
@@ -101,7 +101,7 @@ varints. Every run, addition, count, and list boundary is checked on load.
 The size-first policy has no 10 ms search gate. Measurements below describe the
 latency cost; correctness, ranking, native bytes and recovery remain mandatory.
 
-## Format 5: derive, don't store (December 2026)
+## Formats 5–6: derive, don't store (December 2026)
 
 Format 5 (`FXSEG005`) asks of every persisted structure whether loading could
 rebuild it more cheaply than storing it costs. Most query accelerators fail
@@ -137,8 +137,10 @@ mask and verbatim spelling against the dictionary.
 **Columns:**
 
 - Block offsets are recomputed from widths, not stored.
-- Dense ascending columns such as `ids` store `value - index`, which leaves no
-  payload for a gap-free catalog.
+- A column whose values track their index stores `value + bias - index`
+  when that packs smaller (format 6). File IDs then carry no payload, and the
+  child order of a canonical walk, a near-identity permutation, costs almost
+  nothing.
 - Metadata is a few kilobytes of JSON, down from about 1 MB of key lists and
   block tables.
 - Births are milliseconds, not nanoseconds: Unix `as_millis`, Windows
@@ -217,6 +219,61 @@ Search queries are faster because candidate scans read plain normalized bytes,
 and native names come from the decoded dictionary. Format 4 instead decoded
 LZ4 pages through an LRU, so `lz4_flex` and the page caches have been removed.
 
+### Format 6: relative columns and a faster load
+
+Format 6 (`FXSEG006`) changes one thing on disk: a column may be packed
+relative to its index with a bias (`columns.rs`, chosen when smaller). The
+rest of format 6 is how loading works:
+
+- **ID lookups search only the gaps.** `slot(id)` uses
+  `Column::position_strict`. A strictly increasing column can only hold `id`
+  within the range its gaps allow, so a gap-free catalog resolves an ID in
+  O(1). This also speeds up path rebuilding during queries.
+- **Validation overlaps search derivation.** These checks read only columns,
+  so they run on their own threads while the search index is derived:
+  - the parent tree (roots, directories, cycles, one parent lookup per record);
+  - the identity order;
+  - the child order.
+
+  The substring signatures and the prefix wavelet need only the dictionary,
+  so they build while the postings and boundaries are derived.
+- **Child order compares integers.** Siblings that are both spelled as their
+  folded text compare by dictionary byte position, not by bytes. The check
+  may run before references are validated, so it resolves spellings with
+  `Spellings::try_spelling`, which fails instead of panicking.
+- **Column load checks blocks, not values.** It checks each block's bounds
+  and decodes values only when the bounds cannot prove they fit.
+- **One redundant check is gone.** Search postings are no longer
+  bounds-checked, because load derives them from the names column.
+
+| Measurement | Format 5 | Format 6 |
+|---|---:|---:|
+| One base segment, 1.92M entries | 31.97 MB | 29.71 MB (15.5 B/entry) |
+| One base segment, 480k real entries | 9.89 MB | 9.25 MB (19.3 B/entry) |
+| Validated load, 1.92M entries | 1.72–1.82 s | 0.67–0.85 s |
+| Mixed fixtures p50 / p95, 1.92M | 0.40 / 1.12 ms | 0.29 / 1.04–1.06 ms |
+| Typing prefixes p50 / p95, 1.92M | 0.37–0.39 / 1.02–1.09 ms | 0.24 / 0.86–0.87 ms |
+| Warm query RSS, 1.92M | 47.3–48.8 MB | 48.9–50.5 MB |
+
+The load figures come from a 4-core container, where the parallel phases
+compete with each other. RSS is about 1.6 MB higher than format 5 because
+structures are now allocated on several threads, into separate allocator
+arenas.
+
+These were measured and rejected:
+
+- **Deriving the fuzzy dictionary at load.** It takes 0.75 s single-threaded
+  for 466k names, about as long as the whole load.
+- **Deriving metadata postings at load.** They would move about 0.7 MiB per
+  480k entries from mapped, evictable pages onto the heap.
+- **A tighter posting codec.** It would save at most about 0.4 MiB.
+
+With semantic search (Phase 3) in mind, the name index is now a small part
+of the budget: about 30 MB on disk and about 50 MB of query RSS for 1.9M
+files. The catalog's stable file IDs are what a future embedding store would
+key on. That store should be a separate sidecar, so the filename index never
+pays for it.
+
 
 ## Construction and recovery
 
@@ -233,7 +290,7 @@ unchanged validated base (including overlays that only append new IDs), record
 enumeration reads known catalog slots directly instead of reconstructing every
 path. Changes to existing IDs or roots retain the ancestor-validation path.
 
-Segment files start with `FXSEG005`, the only layout readers accept; an index
+Segment files start with `FXSEG006`, the only layout readers accept; an index
 written in an earlier layout is rebuilt by a reconcile. Generation filenames
 retain the `.fx2` suffix; the header identifies the segment layout.
 Downgrading requires rebuilding with the older application.

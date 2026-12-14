@@ -273,54 +273,61 @@ impl LiteralIndex {
                 offsets,
                 sorted,
             },
-            boundary_positions,
-            postings,
+            |_| Ok((postings, boundary_positions)),
             fuzzy,
         )
     }
 
-    /// The derived search structures over `dictionary`, given the absolute
-    /// text positions of original-name boundaries (ascending, unique).
-    /// The build and the loader both come here, so an index derived at load
-    /// is the one the builder would have kept.
+    /// The derived search structures over `dictionary`. `parts` supplies
+    /// the name postings and the absolute text positions of original-name
+    /// boundaries (ascending, unique); it runs while the signatures that
+    /// need only the dictionary are built on other threads. The build and
+    /// the loader both come here, so an index derived at load is the one
+    /// the builder would have kept.
     pub(crate) fn from_parts(
         dictionary: Dictionary,
-        boundary_positions: Vec<u32>,
-        postings: Postings,
+        parts: impl FnOnce(&Dictionary) -> Result<(Postings, Vec<u32>)>,
         fuzzy: super::fuzzy::FuzzyIndex,
     ) -> Result<Self> {
+        let count = dictionary.len();
+        ensure!(
+            dictionary.sorted.len() == count,
+            "dictionary dimensions differ"
+        );
+        fuzzy.validate(count)?;
+        let (text, offsets) = (&dictionary.text, &dictionary.offsets);
+        let names = || {
+            (0..count as u32).map(|id| std::str::from_utf8(name(text, offsets, id)).unwrap_or(""))
+        };
+        let (postings, boundaries, substrings, starts, prefix_docs) =
+            std::thread::scope(|scope| {
+                let panicked = |_| anyhow::anyhow!("signature build panicked");
+                let substrings = scope.spawn(|| BlockIndex::build(names(), 64, 4096));
+                let prefix_docs = scope.spawn(|| WaveletMatrix::new(dictionary.sorted.clone()));
+                let (postings, boundary_positions) = parts(&dictionary)?;
+                ensure!(postings.len() == count, "dictionary dimensions differ");
+                let mut marked = boundary_positions.iter().copied().peekable();
+                let boundaries =
+                    RankBits::new((0..text.len() as u32).map(|p| marked.next_if_eq(&p).is_some()));
+                ensure!(marked.next().is_none(), "unordered boundary positions");
+                drop(boundary_positions);
+                let starts = BlockIndex::build_starts(names(), 64, 1024, |id, p| {
+                    let offset = offsets[id] as usize + p;
+                    boundaries.rank1(offset + 1) != boundaries.rank1(offset)
+                });
+                anyhow::Ok((
+                    postings,
+                    boundaries,
+                    substrings.join().map_err(panicked)?,
+                    starts,
+                    prefix_docs.join().map_err(panicked)?,
+                ))
+            })?;
         let Dictionary {
             text,
             offsets,
             sorted,
         } = dictionary;
-        ensure!(
-            postings.len() == offsets.len() - 1 && sorted.len() == offsets.len() - 1,
-            "dictionary dimensions differ"
-        );
-        crate::catalog::storage::release_builder_memory();
-        let mut marked = boundary_positions.iter().copied().peekable();
-        let boundaries =
-            RankBits::new((0..text.len() as u32).map(|p| marked.next_if_eq(&p).is_some()));
-        ensure!(marked.next().is_none(), "unordered boundary positions");
-        drop(boundary_positions);
-        let names = || {
-            (0..offsets.len() as u32 - 1)
-                .map(|id| std::str::from_utf8(name(&text, &offsets, id)).unwrap_or(""))
-        };
-        let (substrings, starts) = std::thread::scope(|scope| {
-            let substrings = scope.spawn(|| BlockIndex::build(names(), 64, 4096));
-            let starts = BlockIndex::build_starts(names(), 64, 1024, |id, p| {
-                let offset = offsets[id] as usize + p;
-                boundaries.rank1(offset + 1) != boundaries.rank1(offset)
-            });
-            substrings
-                .join()
-                .map(|substrings| (substrings, starts))
-                .map_err(|_| anyhow::anyhow!("signature build panicked"))
-        })?;
-        let prefix_docs = WaveletMatrix::new(sorted.clone());
-        fuzzy.validate(offsets.len() - 1)?;
         Ok(Self {
             postings,
             text: BytePool::plain(text),
@@ -347,6 +354,15 @@ impl LiteralIndex {
     /// A name's folded bytes, borrowed from the decoded dictionary.
     pub fn name_bytes(&self, id: u32) -> Cow<'_, [u8]> {
         self.text.read(self.name_range(id))
+    }
+    /// A copy of the dictionary this index was derived from.
+    #[cfg(test)]
+    pub(crate) fn dictionary(&self) -> Dictionary {
+        Dictionary {
+            text: self.text.as_slice().to_vec(),
+            offsets: self.offsets.iter().collect(),
+            sorted: self.sorted.to_vec(),
+        }
     }
     pub fn files(&self, name: u32) -> impl Iterator<Item = u32> + '_ {
         self.postings.get(name)
@@ -552,6 +568,19 @@ impl LiteralIndex {
         matches.sort_unstable();
         matches.truncate(limit);
         matches
+    }
+    pub fn breakdown(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("fuzzy", self.fuzzy.bytes()),
+            ("postings", self.postings.bytes()),
+            ("text", self.text.bytes()),
+            ("offsets", self.offsets.bytes()),
+            ("sorted", self.sorted.capacity() * 4),
+            ("prefix_docs", self.prefix_docs.bytes()),
+            ("boundaries", self.boundaries.bytes()),
+            ("substrings", self.substrings.bytes()),
+            ("starts", self.starts.bytes()),
+        ]
     }
     pub fn bytes(&self) -> usize {
         self.fuzzy.bytes()

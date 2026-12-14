@@ -68,6 +68,13 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if args.len() == 2 && args[0] == "ram" {
+        let segment = unsafe { Segment::open(Path::new(&args[1]))? };
+        for (k, v) in segment.search.breakdown() {
+            println!("{k:12} {:8.2} MiB", v as f64 / 1048576.0);
+        }
+        return Ok(());
+    }
     if args.len() == 2 && args[0] == "dump" {
         // Everything observable about a segment, for diffing two formats.
         use std::io::Write;

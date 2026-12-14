@@ -49,9 +49,11 @@ pub struct Column<T: Integer> {
     offsets: Packed<u32>,
     widths: Packed<u8>,
     len: usize,
-    /// Values are stored minus their index, so a dense ascending run (file
-    /// IDs without gaps) packs into constant blocks with no payload.
-    indexed: bool,
+    /// `Some(bias)`: each value is stored as `value + bias - index`, so a
+    /// dense ascending run (file IDs without gaps) or a near-identity
+    /// permutation (child order of a canonical walk) packs into few or no
+    /// bits. Chosen per column when it is smaller than plain packing.
+    relative: Option<u64>,
     marker: PhantomData<T>,
 }
 
@@ -68,33 +70,60 @@ pub struct ColumnImage {
     widths: Span,
     len: usize,
     #[serde(default)]
-    indexed: bool,
+    relative: Option<u64>,
 }
 
 impl<T: Integer> From<Vec<T>> for Column<T> {
+    /// Packs plain or index-relative, whichever takes fewer words.
     fn from(values: Vec<T>) -> Self {
-        Self::pack(values, false)
+        let relative = relative_bias(&values)
+            .filter(|&bias| packed_words(&values, Some(bias)) < packed_words(&values, None));
+        Self::pack(values, relative)
     }
 }
 
-impl<T: Integer> Column<T> {
-    /// Like `From`, storing each value minus its index when every value is
-    /// at least its index (always true of ascending, nonzero file IDs).
-    pub fn indexed(values: Vec<T>) -> Self {
-        let indexed = values
-            .iter()
-            .enumerate()
-            .all(|(i, v)| v.ordered() >= i as u64);
-        Self::pack(values, indexed)
+/// The value stored for `value` at `index`: plain, or shifted by the index.
+fn stored(index: usize, value: u64, relative: Option<u64>) -> u64 {
+    match relative {
+        Some(bias) => value + bias - index as u64,
+        None => value,
     }
-    fn pack(values: Vec<T>, indexed: bool) -> Self {
-        let stored = |i: usize, v: &T| v.ordered() - if indexed { i as u64 } else { 0 };
+}
+
+/// The smallest bias that keeps every `value + bias - index` within u64, or
+/// `None` if no bias does (huge values far below their index).
+fn relative_bias<T: Integer>(values: &[T]) -> Option<u64> {
+    let mut bias = 0i128;
+    let mut top = 0i128;
+    for (i, v) in values.iter().enumerate() {
+        let shifted = v.ordered() as i128 - i as i128;
+        bias = bias.max(-shifted);
+        top = top.max(shifted);
+    }
+    (top + bias <= u64::MAX as i128).then_some(bias as u64)
+}
+
+fn packed_words<T: Integer>(values: &[T], relative: Option<u64>) -> usize {
+    values
+        .chunks(BLOCK)
+        .enumerate()
+        .map(|(b, block)| {
+            let at = |i: usize| stored(b * BLOCK + i, block[i].ordered(), relative);
+            let base = (0..block.len()).map(at).min().unwrap_or(0);
+            let max = (0..block.len()).map(at).max().unwrap_or(0);
+            (block.len() * (64 - (max - base).leading_zeros()) as usize).div_ceil(64)
+        })
+        .sum()
+}
+
+impl<T: Integer> Column<T> {
+    fn pack(values: Vec<T>, relative: Option<u64>) -> Self {
         let mut words = Vec::new();
         let mut bases = Vec::new();
         let mut offsets = Vec::new();
         let mut widths = Vec::new();
         for (b, block) in values.chunks(BLOCK).enumerate() {
-            let at = |i: usize| stored(b * BLOCK + i, &block[i]);
+            let at = |i: usize| stored(b * BLOCK + i, block[i].ordered(), relative);
             let base = (0..block.len()).map(at).min().unwrap();
             let max = (0..block.len()).map(at).max().unwrap();
             let width = (64 - (max - base).leading_zeros()) as usize;
@@ -126,7 +155,7 @@ impl<T: Integer> Column<T> {
             offsets: offsets.into(),
             widths: widths.into(),
             len: values.len(),
-            indexed,
+            relative,
             marker: PhantomData,
         }
     }
@@ -141,9 +170,12 @@ impl<T: Integer> Column<T> {
         let block = index / BLOCK;
         let width = self.widths[block] as usize;
         let base = self.bases[block];
-        let shift = if self.indexed { index as u64 } else { 0 };
+        let unshift = |v: u64| match self.relative {
+            Some(bias) => v + index as u64 - bias,
+            None => v,
+        };
         if width == 0 {
-            return T::from_ordered(base + shift);
+            return T::from_ordered(unshift(base));
         }
         let bit = (index % BLOCK) * width;
         let word = self.offsets[block] as usize + bit / 64;
@@ -154,7 +186,31 @@ impl<T: Integer> Column<T> {
         if width < 64 {
             delta &= (1u64 << width) - 1;
         }
-        T::from_ordered(base + delta + shift)
+        T::from_ordered(unshift(base + delta))
+    }
+    /// The index of `value` in a column of strictly increasing values. A
+    /// strictly increasing integer sequence can only reach `value` within
+    /// the gaps it has skipped, so the search is confined to that range:
+    /// O(1) for a gap-free column such as fresh file IDs.
+    pub fn position_strict(&self, value: T) -> Option<usize> {
+        let (first, last) = (self.first()?.ordered(), self.last()?.ordered());
+        let v = value.ordered();
+        if v < first || v > last {
+            return None;
+        }
+        // value(i) >= first + i and value(i) <= last - (len - 1 - i).
+        let hi = ((v - first) as usize).min(self.len() - 1);
+        let lo = (self.len() - 1).saturating_sub((last - v) as usize);
+        let (mut lo, mut hi) = (lo, hi + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.get(mid).ordered().cmp(&v) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
     pub fn iter(&self) -> impl ExactSizeIterator<Item = T> + '_ {
         (0..self.len()).map(|i| self.get(i))
@@ -204,16 +260,13 @@ impl<T: Integer> Column<T> {
     ) -> std::result::Result<usize, usize> {
         self.binary_search_by(|v| f(v).cmp(key))
     }
-    pub fn binary_search(&self, key: &T) -> std::result::Result<usize, usize> {
-        self.binary_search_by(|v| v.cmp(key))
-    }
     pub fn save(&self, writer: &mut Writer) -> Result<ColumnImage> {
         Ok(ColumnImage {
             words: self.words.save(writer)?,
             bases: self.bases.save(writer)?,
             widths: self.widths.save(writer)?,
             len: self.len,
-            indexed: self.indexed,
+            relative: self.relative,
         })
     }
     pub fn load(reader: &Reader, image: ColumnImage) -> Result<Self> {
@@ -222,7 +275,7 @@ impl<T: Integer> Column<T> {
             bases,
             widths,
             len,
-            indexed,
+            relative,
         } = image;
         ensure!(
             len <= u32::MAX as usize,
@@ -247,16 +300,45 @@ impl<T: Integer> Column<T> {
             offsets.push(end as u32);
             end += ((len - block * BLOCK).min(BLOCK) * width).div_ceil(64);
             ensure!(end <= words.len(), "truncated column block");
-            // Validate decoded addition and type width before exposing accessors.
-            for i in 0..(len - block * BLOCK).min(BLOCK) {
-                let shift = if indexed {
-                    (block * BLOCK + i) as u64
-                } else {
-                    0
+            // Validate decoded addition and type width before exposing
+            // accessors. The block's bounds usually prove every value fits
+            // without decoding it.
+            let count = (len - block * BLOCK).min(BLOCK);
+            let mask = if width == 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let first = (block * BLOCK) as u128;
+            let (low, high) = (
+                u128::from(bases[block]),
+                u128::from(bases[block]) + u128::from(mask),
+            );
+            let fits = match relative {
+                // `get` adds the index before subtracting the bias.
+                Some(bias) => {
+                    let top = high + first + count as u128;
+                    low + first >= u128::from(bias)
+                        && top <= u128::from(u64::MAX)
+                        && top - u128::from(bias) <= u128::from(T::MAX)
+                }
+                None => high <= u128::from(T::MAX),
+            };
+            if fits {
+                continue;
+            }
+            for i in 0..count {
+                // The decoded value, `stored + index - bias`, must fit T.
+                let index = (block * BLOCK + i) as u64;
+                let decode = |stored: Option<u64>| match relative {
+                    Some(bias) => stored
+                        .and_then(|v| v.checked_add(index))
+                        .and_then(|v| v.checked_sub(bias)),
+                    None => stored,
                 };
                 if width == 0 {
                     ensure!(
-                        bases[block].checked_add(shift).is_some_and(|v| v <= T::MAX),
+                        decode(Some(bases[block])).is_some_and(|v| v <= T::MAX),
                         "column value overflow"
                     );
                     continue;
@@ -271,10 +353,7 @@ impl<T: Integer> Column<T> {
                     delta &= (1u64 << width) - 1;
                 }
                 ensure!(
-                    bases[block]
-                        .checked_add(delta)
-                        .and_then(|v| v.checked_add(shift))
-                        .is_some_and(|v| v <= T::MAX),
+                    decode(bases[block].checked_add(delta)).is_some_and(|v| v <= T::MAX),
                     "column value overflow"
                 );
             }
@@ -286,7 +365,7 @@ impl<T: Integer> Column<T> {
             offsets: offsets.into(),
             widths,
             len,
-            indexed,
+            relative,
             marker: PhantomData,
         })
     }
@@ -302,15 +381,13 @@ impl<T: Integer> Column<T> {
 mod tests {
     use super::*;
     fn roundtrip<T: Integer + std::fmt::Debug>(values: Vec<T>) {
-        roundtrip_as(values.clone(), false);
-        roundtrip_as(values, true);
+        roundtrip_as(values.clone(), None);
+        if let Some(bias) = relative_bias(&values) {
+            roundtrip_as(values, Some(bias));
+        }
     }
-    fn roundtrip_as<T: Integer + std::fmt::Debug>(values: Vec<T>, indexed: bool) {
-        let column = if indexed {
-            Column::indexed(values.clone())
-        } else {
-            Column::from(values.clone())
-        };
+    fn roundtrip_as<T: Integer + std::fmt::Debug>(values: Vec<T>, relative: Option<u64>) {
+        let column = Column::pack(values.clone(), relative);
         assert_eq!(column.iter().collect::<Vec<_>>(), values);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("column");
@@ -339,13 +416,52 @@ mod tests {
     #[test]
     fn dense_ascending_ids_pack_without_payload() {
         let ids: Vec<u64> = (1..=10_000).collect();
-        let column = Column::indexed(ids.clone());
-        assert!(column.indexed);
+        let column = Column::from(ids.clone());
+        assert!(column.relative.is_some());
         assert_eq!(column.words.len(), 0);
         assert_eq!(column.iter().collect::<Vec<_>>(), ids);
-        assert_eq!(column.binary_search(&5000), Ok(4999));
-        // A value below its index cannot be stored relative to it.
-        assert!(!Column::indexed(vec![5u64, 0, 1]).indexed);
+        assert_eq!(column.position_strict(5000), Some(4999));
+        // Values below their index use a bias rather than plain packing.
+        roundtrip(vec![5u64, 0, 1]);
+        roundtrip(vec![u64::MAX, 0, 1]);
+    }
+    #[test]
+    fn near_identity_permutations_pack_relative() {
+        // A child order where a few late additions moved: plain packing
+        // spends 8 bits per value on a 256-value block of 0..256.
+        let mut order: Vec<u32> = (0..100_000).collect();
+        order.swap(10, 50_000);
+        order.swap(70_000, 99_999);
+        let column = Column::from(order.clone());
+        assert!(column.relative.is_some());
+        // Four widened blocks instead of 12,500 words of 8-bit offsets.
+        assert!(column.words.len() < 400, "{} words", column.words.len());
+        assert_eq!(column.iter().collect::<Vec<_>>(), order);
+        roundtrip(order);
+    }
+    #[test]
+    fn strict_positions_match_binary_search() {
+        let mut seed = 7u64;
+        let mut ids = Vec::new();
+        let mut id = 3u64;
+        for _ in 0..5000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            id += if seed >> 60 == 0 {
+                1 + (seed >> 40) % 1000
+            } else {
+                1
+            };
+            ids.push(id);
+        }
+        let column = Column::from(ids.clone());
+        for probe in 0..=id + 2 {
+            assert_eq!(
+                column.position_strict(probe),
+                ids.binary_search(&probe).ok(),
+                "{probe}"
+            );
+        }
+        assert_eq!(Column::<u64>::default().position_strict(1), None);
     }
     #[test]
     fn invalid_width_and_overflow_are_rejected() {
@@ -364,7 +480,7 @@ mod tests {
                 bases: Packed::from(vec![base]).save(&mut writer).unwrap(),
                 widths: Packed::from(vec![width as u8]).save(&mut writer).unwrap(),
                 len: 1,
-                indexed: false,
+                relative: None,
             };
             writer.finish(&image).unwrap();
             let reader = unsafe { Reader::open(&path).unwrap() };
