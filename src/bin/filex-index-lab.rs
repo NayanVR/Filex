@@ -19,7 +19,11 @@ fn main() -> Result<()> {
         let mut json_spool_record_bytes = 0u64;
         for slot in 0..old.len() {
             let record = old.record(slot);
-            binary_spool_record_bytes += 66 + record.name.len() as u64;
+            {
+                let mut encoded = Vec::new();
+                filex::daemon::builder::write_record(&mut encoded, &record)?;
+                binary_spool_record_bytes += encoded.len() as u64;
+            }
             json_spool_record_bytes += serde_json::to_vec(&record)?.len() as u64 + 1;
             ensure!(
                 record == new.record(slot),
@@ -61,6 +65,98 @@ fn main() -> Result<()> {
         println!(
             "{}",
             serde_json::json!({"entries":new.len(),"names":new.search.name_count(),"records_and_postings_equal":true,"rank_recall_and_fuzzy_equal":true,"binary_spool_record_bytes":binary_spool_record_bytes,"json_spool_record_bytes":json_spool_record_bytes})
+        );
+        return Ok(());
+    }
+    if args.len() == 2 && args[0] == "dump" {
+        // Everything observable about a segment, for diffing two formats.
+        use std::io::Write;
+        let index = unsafe { Segment::open(Path::new(&args[1]))? };
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        for slot in 0..index.len() {
+            let record = index.record(slot);
+            writeln!(
+                out,
+                "R {} {:?} {:?} {:?}",
+                serde_json::to_string(&record)?,
+                index.child(record.parent, &record.name),
+                index.find_native(record.root, record.identity),
+                index.child_ids(record.id).collect::<Vec<_>>()
+            )?;
+        }
+        for name in 0..index.search.name_count() as u32 {
+            writeln!(
+                out,
+                "N {} {:?}",
+                index.search.name(name),
+                index.search.files(name).collect::<Vec<_>>()
+            )?;
+        }
+        let mut queries = workload::queries();
+        queries.extend(
+            [
+                "a", "s", "in", "de", "re", "Te", "JS", "x", "ic", "co", "-", ".", "_",
+            ]
+            .map(String::from),
+        );
+        for query in &queries {
+            for limit in [1, 100, 202, 1000] {
+                writeln!(
+                    out,
+                    "Q {query:?} {limit} {:?}",
+                    index.search.search(query, limit)
+                )?;
+            }
+            writeln!(
+                out,
+                "S {query:?} {:?} F {:?} E {}",
+                index.search.substring(query, 5000),
+                index.search.fuzzy_names(query),
+                index
+                    .search
+                    .estimate(filex::catalog::normalize::nfc_fold(query).as_bytes())
+            )?;
+        }
+        return Ok(());
+    }
+    if args.len() == 3 && args[0] == "walk-json" {
+        // Real ingest records (native identities included) for a local tree.
+        use std::io::Write;
+        let root = filex::catalog::segment::Root {
+            id: 1,
+            path: std::path::PathBuf::from(&args[1]),
+            device: 0,
+        };
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
+        let mut records = Vec::new();
+        let mut next = 0u64;
+        let skipped = filex::ingest::walk(
+            &root,
+            Path::new("/nonexistent-excluded"),
+            &filex::ingest::IndexFilter::from_settings(&filex::settings::Settings {
+                index_system_files: true,
+                exclude_dev_folders: false,
+                ..Default::default()
+            }),
+            |_, _, _| {
+                next += 1;
+                next
+            },
+            |record| {
+                records.push(record);
+                Ok(())
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        records.sort_unstable_by_key(|r| r.id);
+        for record in &records {
+            serde_json::to_writer(&mut out, record)?;
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
+        println!(
+            "{}",
+            serde_json::json!({"entries": next, "skipped": skipped})
         );
         return Ok(());
     }

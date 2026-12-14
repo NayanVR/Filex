@@ -8,4 +8,5 @@ pub(crate) mod pool;
 pub mod postings;
 pub mod segment;
 pub mod storage;
+pub mod strings;
 pub mod wal;

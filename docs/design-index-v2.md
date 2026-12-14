@@ -416,8 +416,9 @@ The manifest records:
 - catalog epoch;
 - checksums.
 
-Startup validates the latest generation, falling back to the preceding valid
-manifest, then replays later WAL records. Watchers register before reconciliation
+Startup validates the latest generation, then replays later WAL records. Only
+one generation is retained (format 5, `docs/index-compact.md`); if it is
+corrupt, startup reconciles the roots into a fresh base. Watchers register before reconciliation
 starts. A restart, watcher overflow, or explicit reconcile request rebuilds the
 configured roots. Complete corrupt WAL frames are quarantined and trigger
 reconciliation; only a torn trailing frame is trimmed in place.

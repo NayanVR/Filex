@@ -1,13 +1,13 @@
 //! Ranked unique-name search. Compact gram blocks select candidates; text
 //! verification preserves exact structural tiers.
-use super::blocks::{BlockImage, BlockIndex};
-use super::wavelet::{BitsImage, MatrixImage, RankBits, WaveletMatrix};
-use crate::catalog::columns::{Column, ColumnImage};
-use crate::catalog::pool::{BytePool, PoolImage};
-use crate::catalog::storage::{Packed, Reader, Span, Writer};
+use super::blocks::BlockIndex;
+use super::wavelet::{RankBits, WaveletMatrix};
+use crate::catalog::columns::Column;
+use crate::catalog::pool::BytePool;
+use crate::catalog::storage::{Packed, Reader, Writer};
 use crate::catalog::{
     normalize::{boundaries, nfc_fold},
-    postings::{Postings, PostingsImage},
+    postings::Postings,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -62,38 +62,96 @@ fn fold_names(names: &[&str], first: usize) -> Result<Folded> {
         ensure!(file < u32::MAX as usize, "file count exceeds ordinal range");
         let (positions, postings) = dictionary.entry(folded).or_default();
         postings.push(file as u32);
-        // ASCII folding keeps byte offsets, so only a prefix reaching past
-        // the first non-ASCII byte pays for folding.
-        let ascii = name
-            .bytes()
-            .position(|b| !b.is_ascii())
-            .unwrap_or(name.len());
-        for boundary in boundaries(name) {
-            let position = if boundary <= ascii {
-                boundary
-            } else {
-                nfc_fold(&name[..boundary]).len()
-            };
-            if !positions.contains(&position) {
-                positions.push(position);
-            }
-        }
+        folded_boundaries(name, positions);
     }
     Ok(dictionary)
 }
 
+/// Adds the folded-text byte positions of `name`'s boundaries to
+/// `positions`, skipping ones already present. `name` is an original
+/// spelling; its boundaries (camel case included) are mapped through
+/// folding, which can change byte lengths.
+pub(crate) fn folded_boundaries(name: &str, positions: &mut Vec<usize>) {
+    // ASCII folding keeps byte offsets, so only a prefix reaching past
+    // the first non-ASCII byte pays for folding.
+    let ascii = name
+        .bytes()
+        .position(|b| !b.is_ascii())
+        .unwrap_or(name.len());
+    for boundary in boundaries(name) {
+        let position = if boundary <= ascii {
+            boundary
+        } else {
+            nfc_fold(&name[..boundary]).len()
+        };
+        if !positions.contains(&position) {
+            positions.push(position);
+        }
+    }
+}
+
+/// Unique folded names in rank order — (byte length, bytes) — as
+/// NUL-terminated text with `len + 1` offsets, and `sorted`: the rank IDs
+/// in plain lexicographic order.
+pub(crate) struct Dictionary {
+    pub text: Vec<u8>,
+    pub offsets: Vec<u32>,
+    pub sorted: Vec<u32>,
+}
+impl Dictionary {
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+    pub fn name(&self, id: u32) -> &str {
+        std::str::from_utf8(name(&self.text, &self.offsets, id)).expect("validated UTF-8")
+    }
+    /// Rank order from the lexicographic order the dictionary is stored
+    /// in: a stable sort by byte length.
+    fn from_lexicographic(names: crate::catalog::strings::Strings) -> Result<Self> {
+        let count = names.len();
+        ensure!(count < u32::MAX as usize, "too many names");
+        let mut text = Vec::with_capacity(names.text.len() + count);
+        let mut offsets = Vec::with_capacity(count + 1);
+        let longest = (0..count).map(|i| names.get(i).len()).max().unwrap_or(0);
+        let mut starts = vec![0u32; longest + 2];
+        for i in 0..count {
+            let name = names.get(i);
+            ensure!(
+                !name.is_empty() && !name.contains(&0) && std::str::from_utf8(name).is_ok(),
+                "invalid dictionary name"
+            );
+            starts[name.len() + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut order = vec![0u32; count];
+        let mut sorted = vec![0u32; count];
+        for (lexical, slot) in sorted.iter_mut().enumerate() {
+            let rank = &mut starts[names.get(lexical).len()];
+            order[*rank as usize] = lexical as u32;
+            *slot = *rank;
+            *rank += 1;
+        }
+        for lexical in order {
+            offsets.push(text.len() as u32);
+            text.extend_from_slice(names.get(lexical as usize));
+            text.push(0);
+        }
+        offsets.push(text.len() as u32);
+        Ok(Self {
+            text,
+            offsets,
+            sorted,
+        })
+    }
+}
+
 impl LiteralIndex {
+    /// Only the fuzzy postings stay mapped; everything else is derived at
+    /// load and owned.
     pub(crate) fn remap(&mut self, reader: &Reader) -> Result<()> {
-        self.text.remap(reader)?;
-        self.offsets.remap(reader)?;
-        self.sorted.remap(reader)?;
-        self.postings.remap(reader)?;
-        self.prefix_docs.remap(reader)?;
-        self.boundaries.remap(reader)?;
-        self.fuzzy.remap(reader)?;
-        self.substrings.remap(reader)?;
-        self.starts.remap(reader)?;
-        Ok(())
+        self.fuzzy.remap(reader)
     }
 
     pub fn build<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self> {
@@ -204,31 +262,68 @@ impl LiteralIndex {
             text.push(0);
         }
         offsets.push(text.len() as u32);
-        crate::catalog::storage::release_builder_memory();
-        // Ascending and unique: names are laid out in order, each with its
-        // sorted, deduplicated positions.
-        let mut marked = boundary_positions.iter().copied().peekable();
-        let boundaries =
-            RankBits::new((0..text.len() as u32).map(|p| marked.next_if_eq(&p).is_some()));
-        drop(boundary_positions);
-        let names = || {
-            (0..offsets.len() as u32 - 1)
-                .map(|id| std::str::from_utf8(name(&text, &offsets, id)).unwrap())
-        };
-        let substrings = BlockIndex::build(names(), 64, 4096);
-        let starts = BlockIndex::build_starts(names(), 64, 1024, |id, p| {
-            let offset = offsets[id] as usize + p;
-            boundaries.rank1(offset + 1) != boundaries.rank1(offset)
-        });
         let mut sorted: Vec<_> = (0..offsets.len() as u32 - 1).collect();
         sorted.sort_unstable_by(|&a, &b| name(&text, &offsets, a).cmp(name(&text, &offsets, b)));
-        let prefix_docs = WaveletMatrix::new(sorted.clone());
         let fuzzy = fuzzy
             .join()
             .map_err(|_| anyhow::anyhow!("fuzzy index build panicked"))??;
+        Self::from_parts(
+            Dictionary {
+                text,
+                offsets,
+                sorted,
+            },
+            boundary_positions,
+            postings,
+            fuzzy,
+        )
+    }
+
+    /// The derived search structures over `dictionary`, given the absolute
+    /// text positions of original-name boundaries (ascending, unique).
+    /// The build and the loader both come here, so an index derived at load
+    /// is the one the builder would have kept.
+    pub(crate) fn from_parts(
+        dictionary: Dictionary,
+        boundary_positions: Vec<u32>,
+        postings: Postings,
+        fuzzy: super::fuzzy::FuzzyIndex,
+    ) -> Result<Self> {
+        let Dictionary {
+            text,
+            offsets,
+            sorted,
+        } = dictionary;
+        ensure!(
+            postings.len() == offsets.len() - 1 && sorted.len() == offsets.len() - 1,
+            "dictionary dimensions differ"
+        );
+        crate::catalog::storage::release_builder_memory();
+        let mut marked = boundary_positions.iter().copied().peekable();
+        let boundaries =
+            RankBits::new((0..text.len() as u32).map(|p| marked.next_if_eq(&p).is_some()));
+        ensure!(marked.next().is_none(), "unordered boundary positions");
+        drop(boundary_positions);
+        let names = || {
+            (0..offsets.len() as u32 - 1)
+                .map(|id| std::str::from_utf8(name(&text, &offsets, id)).unwrap_or(""))
+        };
+        let (substrings, starts) = std::thread::scope(|scope| {
+            let substrings = scope.spawn(|| BlockIndex::build(names(), 64, 4096));
+            let starts = BlockIndex::build_starts(names(), 64, 1024, |id, p| {
+                let offset = offsets[id] as usize + p;
+                boundaries.rank1(offset + 1) != boundaries.rank1(offset)
+            });
+            substrings
+                .join()
+                .map(|substrings| (substrings, starts))
+                .map_err(|_| anyhow::anyhow!("signature build panicked"))
+        })?;
+        let prefix_docs = WaveletMatrix::new(sorted.clone());
+        fuzzy.validate(offsets.len() - 1)?;
         Ok(Self {
             postings,
-            text: BytePool::build_search(text)?,
+            text: BytePool::plain(text),
             offsets: offsets.into(),
             substrings,
             starts,
@@ -248,6 +343,10 @@ impl LiteralIndex {
             }
             Cow::Owned(bytes) => Cow::Owned(String::from_utf8(bytes).expect("validated UTF-8")),
         }
+    }
+    /// A name's folded bytes, borrowed from the decoded dictionary.
+    pub fn name_bytes(&self, id: u32) -> Cow<'_, [u8]> {
+        self.text.read(self.name_range(id))
     }
     pub fn files(&self, name: u32) -> impl Iterator<Item = u32> + '_ {
         self.postings.get(name)
@@ -653,89 +752,41 @@ mod tests {
     }
 }
 
+/// Only the dictionary and the bounded fuzzy candidates are persisted:
+/// postings, signatures, rank structures and boundaries are derived again
+/// at load from the dictionary and the catalog's name column.
 #[derive(Serialize, Deserialize)]
 pub struct LiteralImage {
     fuzzy: super::fuzzy::FuzzyImage,
-    text: PoolImage,
-    offsets: ColumnImage,
-    sorted: Span,
-    postings: PostingsImage,
-    block_search: BlockImage,
-    boundary_search: BlockImage,
-    prefix_docs: MatrixImage,
-    boundaries: BitsImage,
+    dictionary: crate::catalog::strings::StringsImage,
 }
 impl LiteralIndex {
     pub fn save(&self, writer: &mut Writer) -> Result<LiteralImage> {
+        let mut cursor = self.text.cursor();
+        let names: Vec<Vec<u8>> = self
+            .sorted
+            .iter()
+            .map(|&id| cursor.read(self.name_range(id)).to_vec())
+            .collect();
         Ok(LiteralImage {
             fuzzy: self.fuzzy.save(writer)?,
-            text: self.text.save(writer)?,
-            offsets: self.offsets.save(writer)?,
-            sorted: self.sorted.save(writer)?,
-            postings: self.postings.save(writer)?,
-            block_search: self.substrings.save(writer)?,
-            boundary_search: self.starts.save(writer)?,
-            prefix_docs: self.prefix_docs.save(writer)?,
-            boundaries: self.boundaries.save(writer)?,
+            dictionary: crate::catalog::strings::save(
+                writer,
+                names.iter().map(Vec::as_slice),
+                true,
+            )?,
         })
     }
-    pub fn load(reader: &Reader, image: LiteralImage) -> Result<Self> {
-        let text = BytePool::load_search(reader, image.text)?;
-        let offsets = Column::<u32>::load(reader, image.offsets)?;
-        ensure!(
-            offsets.first() == Some(0) && offsets.last() == Some(text.len() as u32),
-            "invalid name offsets"
-        );
-        for pair in offsets.pairs() {
-            ensure!(
-                pair[0] < pair[1]
-                    && (pair[1] as usize) <= text.len()
-                    && text.read(pair[1] as usize - 1..pair[1] as usize)[0] == 0,
-                "invalid name boundary"
-            );
-            ensure!(
-                std::str::from_utf8(&text.read(pair[0] as usize..pair[1] as usize - 1)).is_ok(),
-                "invalid name UTF-8"
-            );
-        }
-        let count = offsets.len() - 1;
-        let result = Self {
-            fuzzy: super::fuzzy::FuzzyIndex::load(reader, image.fuzzy)?,
-            text,
-            offsets,
-            sorted: Packed::load(reader, image.sorted)?,
-            postings: Postings::load(reader, image.postings)?,
-            substrings: BlockIndex::load(reader, image.block_search, count, false)?,
-            starts: BlockIndex::load(reader, image.boundary_search, count, true)?,
-            prefix_docs: WaveletMatrix::load(reader, image.prefix_docs)?,
-            boundaries: RankBits::load(reader, image.boundaries)?,
-        };
-        ensure!(
-            result.sorted.len() == result.name_count()
-                && result
-                    .sorted
-                    .iter()
-                    .all(|&n| (n as usize) < result.name_count()),
-            "invalid sorted names"
-        );
-        ensure!(
-            result.prefix_docs.len() == result.name_count()
-                && result.boundaries.len() == result.text.len(),
-            "invalid name rank or boundary dimensions"
-        );
-        result.substrings.validate_pair(&result.starts)?;
-        let names = || (0..result.name_count() as u32).map(|id| result.name(id));
-        result.substrings.validate(names(), |_, _| false)?;
-        result.starts.validate(names(), |id, p| {
-            let offset = result.offsets.get(id) as usize + p;
-            result.boundaries.rank1(offset + 1) != result.boundaries.rank1(offset)
-        })?;
-        ensure!(
-            result.postings.len() == result.name_count(),
-            "invalid name postings"
-        );
-        result.fuzzy.validate(result.name_count())?;
-        Ok(result)
+    /// The persisted dictionary in rank order; the catalog derives postings
+    /// and boundaries from it before [`Self::from_parts`].
+    pub(crate) fn load_dictionary(reader: &Reader, image: &LiteralImage) -> Result<Dictionary> {
+        Dictionary::from_lexicographic(crate::catalog::strings::load(reader, image.dictionary)?)
+    }
+    pub(crate) fn load_fuzzy(
+        reader: &Reader,
+        image: LiteralImage,
+    ) -> Result<super::fuzzy::FuzzyIndex> {
+        super::fuzzy::FuzzyIndex::load(reader, image.fuzzy)
     }
 }
 

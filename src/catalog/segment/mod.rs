@@ -2,17 +2,18 @@
 pub use super::path_codec::{os_name, raw_name};
 
 mod persist;
+mod spellings;
 
 use super::{
     columns::{Column, ColumnImage},
-    pool::{BytePool, PoolImage},
     postings::{Postings, PostingsImage},
-    storage::{Packed, Reader, Span, Writer},
+    storage::{Reader, Writer},
 };
 use crate::search::filter::{Filter, ItemMeta};
 use crate::search::literal::{LiteralImage, LiteralIndex};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use spellings::{Spellings, SpellingsImage};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -27,7 +28,17 @@ const HAS_MTIME: u8 = 8;
 pub struct Identity {
     pub device: u64,
     pub key: u64,
+    /// Creation time in milliseconds (on its platform's epoch), or 0 when
+    /// the filesystem reports none. It only tells apart files that reuse a
+    /// key, so millisecond precision suffices; nanoseconds cost about
+    /// 17 more bits per entry in a segment.
     pub birth: u64,
+}
+impl Identity {
+    /// A Windows creation FILETIME (100 ns intervals) in milliseconds.
+    pub fn birth_from_filetime(filetime: u64) -> u64 {
+        filetime / 10_000
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -70,16 +81,19 @@ pub struct Segment {
     ids: Column<u64>,
     parents: Column<u64>,
     root_ids: Column<u32>,
+    /// Each slot's folded dictionary name, or an ID past the dictionary for
+    /// a name with no searchable form (see `spellings`).
     names: Column<u32>,
+    /// Each slot's spelling of its name: 0 is the folded text itself.
+    variants: Column<u32>,
+    spellings: Spellings,
     devices: Column<u64>,
     native_order: Column<u32>,
-    flags: Packed<u8>,
+    flags: Column<u32>,
     keys: Column<u64>,
     births: Column<u64>,
     sizes: Column<u64>,
     mtimes: Column<i64>,
-    raw: BytePool,
-    raw_offsets: Column<u32>,
     children: Column<u32>,
     meta_keys: Vec<String>,
     meta_postings: Postings,
@@ -215,6 +229,9 @@ impl Segment {
         })?;
         let (meta_keys, meta_postings) = meta?;
         let search = search?;
+        let (names, variants, spellings) = spell(&search, ids.len(), |i| raw_name(names[i]))?;
+        drop(raw);
+        drop(raw_offsets);
         let root_files = parents
             .iter()
             .enumerate()
@@ -227,10 +244,9 @@ impl Segment {
                 *root_counts.entry(r).or_insert(0) += 1;
             }
         }
-        let ids: Column<_> = ids.into();
+        let ids = Column::indexed(ids);
         let parents: Column<_> = parents.into();
         let root_ids: Column<_> = root_ids.into();
-        let names: Column<_> = names.into();
         let devices: Column<_> = devices.into();
         let native_order: Column<_> = native_order.into();
         let keys: Column<_> = keys.into();
@@ -252,13 +268,13 @@ impl Segment {
             parents,
             root_ids,
             names,
-            flags: flags.into(),
+            variants,
+            spellings,
+            flags: flags.into_iter().map(u32::from).collect::<Vec<_>>().into(),
             keys,
             births,
             sizes,
             mtimes,
-            raw: BytePool::build(raw)?,
-            raw_offsets: raw_offsets.into(),
             children,
             meta_keys,
             meta_postings,
@@ -280,9 +296,16 @@ impl Segment {
         self.ids.get(slot)
     }
     pub fn raw_name(&self, slot: usize) -> Cow<'_, [u8]> {
-        let n = self.names.get(slot) as usize;
-        self.raw
-            .read(self.raw_offsets.get(n) as usize..self.raw_offsets.get(n + 1) as usize)
+        let name = self.names.get(slot);
+        let variant = self.variants.get(slot);
+        let folded = (name < self.search.name_count() as u32).then(|| self.search.name_bytes(name));
+        if variant == 0 {
+            return folded.expect("validated folded spelling");
+        }
+        self.spellings.spelling(name, variant, folded.as_deref())
+    }
+    fn flag(&self, slot: usize) -> u8 {
+        self.flags.get(slot) as u8
     }
     pub fn record(&self, slot: usize) -> Record {
         self.record_projected(slot, true, true)
@@ -294,14 +317,14 @@ impl Segment {
             parent: self.parents.get(slot),
             root,
             name: self.raw_name(slot).into_owned(),
-            flags: self.flags[slot] & (Record::DIRECTORY | Record::SYMLINK),
+            flags: self.flag(slot) & (Record::DIRECTORY | Record::SYMLINK),
             identity: Identity {
                 device: self.devices.get(slot),
                 key: self.keys.get(slot),
                 birth: self.births.get(slot),
             },
-            size: (size && self.flags[slot] & HAS_SIZE != 0).then(|| self.sizes.get(slot)),
-            mtime: (mtime && self.flags[slot] & HAS_MTIME != 0).then(|| self.mtimes.get(slot)),
+            size: (size && self.flag(slot) & HAS_SIZE != 0).then(|| self.sizes.get(slot)),
+            mtime: (mtime && self.flag(slot) & HAS_MTIME != 0).then(|| self.mtimes.get(slot)),
         }
     }
     pub fn find_native(&self, root: u32, key: Identity) -> Option<u64> {
@@ -327,13 +350,13 @@ impl Segment {
             .map(|(_, id)| *id)
     }
     pub fn size(&self, slot: usize) -> Option<u64> {
-        (self.flags[slot] & HAS_SIZE != 0).then(|| self.sizes.get(slot))
+        (self.flag(slot) & HAS_SIZE != 0).then(|| self.sizes.get(slot))
     }
     pub fn mtime(&self, slot: usize) -> Option<i64> {
-        (self.flags[slot] & HAS_MTIME != 0).then(|| self.mtimes.get(slot))
+        (self.flag(slot) & HAS_MTIME != 0).then(|| self.mtimes.get(slot))
     }
     pub fn is_dir(&self, slot: usize) -> bool {
-        self.flags[slot] & Record::DIRECTORY != 0
+        self.flag(slot) & Record::DIRECTORY != 0
     }
     pub fn path_part(&self, slot: usize) -> (u64, u32, Cow<'_, [u8]>) {
         (
@@ -377,13 +400,13 @@ impl Segment {
         filters.iter().all(|f| {
             f.matches(&ItemMeta {
                 name: &name,
-                is_dir: self.flags[slot] & Record::DIRECTORY != 0,
-                size: if matches!(f, Filter::Size(_)) && self.flags[slot] & HAS_SIZE != 0 {
+                is_dir: self.flag(slot) & Record::DIRECTORY != 0,
+                size: if matches!(f, Filter::Size(_)) && self.flag(slot) & HAS_SIZE != 0 {
                     Some(self.sizes.get(slot))
                 } else {
                     None
                 },
-                mtime: if matches!(f, Filter::Modified(_)) && self.flags[slot] & HAS_MTIME != 0 {
+                mtime: if matches!(f, Filter::Modified(_)) && self.flag(slot) & HAS_MTIME != 0 {
                     Some(self.mtimes.get(slot))
                 } else {
                     None
@@ -497,6 +520,74 @@ impl Segment {
             })
     }
 }
+/// Each slot's name ID and spelling variant, and the spellings to store:
+/// the folded dictionary text needs no copy, so only spellings that differ
+/// from it (and names with no folded form) are kept. Variant numbers follow
+/// byte order within a name, so a rebuild is deterministic.
+fn spell<'a>(
+    search: &LiteralIndex,
+    len: usize,
+    raw: impl Fn(usize) -> &'a [u8],
+) -> Result<(Column<u32>, Column<u32>, Spellings)> {
+    let count = u32::try_from(search.name_count())?;
+    let mut names = vec![u32::MAX; len];
+    for name in 0..count {
+        for slot in search.files(name) {
+            names[slot as usize] = name;
+        }
+    }
+    let mut variants: HashMap<(u32, &[u8]), u32> = HashMap::new();
+    let mut opaque: HashMap<&[u8], u32> = HashMap::new();
+    for (slot, name) in names.iter_mut().enumerate() {
+        let bytes = raw(slot);
+        if *name == u32::MAX {
+            let next = count
+                .checked_add(u32::try_from(opaque.len())?)
+                .filter(|&id| id < u32::MAX)
+                .ok_or_else(|| anyhow::anyhow!("too many unsearchable names"))?;
+            *name = *opaque.entry(bytes).or_insert(next);
+        } else if bytes != search.name_bytes(*name).as_ref() {
+            variants.insert((*name, bytes), 0);
+        }
+    }
+    let mut keys: Vec<(u32, &[u8])> = variants.keys().copied().collect();
+    keys.sort_unstable();
+    let mut entries = Vec::with_capacity(keys.len() + opaque.len());
+    let mut previous = None;
+    let mut k = 0;
+    for (name, bytes) in keys {
+        k = if previous == Some(name) { k + 1 } else { 1 };
+        previous = Some(name);
+        variants.insert((name, bytes), k);
+        entries.push((
+            name,
+            spellings::encode(bytes, Some(search.name_bytes(name).as_ref())),
+        ));
+    }
+    let mut opaque: Vec<(u32, &[u8])> = opaque.into_iter().map(|(b, id)| (id, b)).collect();
+    opaque.sort_unstable();
+    entries.extend(
+        opaque
+            .into_iter()
+            .map(|(id, bytes)| (id, spellings::encode(bytes, None))),
+    );
+    let slot_variants: Vec<u32> = names
+        .iter()
+        .enumerate()
+        .map(|(slot, &name)| {
+            if name >= count {
+                1
+            } else {
+                variants.get(&(name, raw(slot))).copied().unwrap_or(0)
+            }
+        })
+        .collect();
+    Ok((
+        names.into(),
+        slot_variants.into(),
+        Spellings::build(entries)?,
+    ))
+}
 /// Coarse filter postings (`meta_keys` per entry, ordinals ascending) and
 /// their sorted keys.
 fn metadata_postings(
@@ -587,7 +678,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compressed_names_roundtrip_native_bytes_across_pages() {
+    fn spelled_names_roundtrip_native_bytes() {
         let records: Vec<_> = (1..=5000)
             .map(|id| {
                 let mut name =
@@ -617,7 +708,9 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(matches!(segment.raw, BytePool::Deflate { .. }));
+        // Every name here is capitalized, invalid UTF-8 or the root: each
+        // stores one spelling beside its folded dictionary entry.
+        assert_eq!(segment.spellings.names().len(), 5000);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("compressed");
         segment.save(&path).unwrap();
@@ -632,6 +725,104 @@ mod tests {
                 segment.search.oracle(query, 202)
             );
         }
+    }
+
+    /// Postings, boundaries and spellings are derived again at load. The
+    /// derived index must equal the built one, including boundaries that
+    /// only one spelling of a folded name contributes (`fooBar` makes `bar`
+    /// a boundary match of `foobar`).
+    #[test]
+    fn loaded_index_matches_the_build_across_spellings() {
+        let names: [&[u8]; 14] = [
+            b"foobar.txt",
+            b"fooBar.txt",
+            b"FOOBAR.TXT",
+            b"readme.md",
+            b"README.md",
+            "École".as_bytes(),
+            "E\u{301}cole".as_bytes(),
+            "Straße".as_bytes(),
+            b"STRASSE",
+            b"bad\xffname",
+            b"bad\xffname",
+            b"lower-only",
+            b"lower-only",
+            b"x",
+        ];
+        let records: Vec<_> = std::iter::once(Record {
+            id: 1,
+            parent: 0,
+            root: 1,
+            name: b"/fixture".to_vec(),
+            flags: Record::DIRECTORY,
+            identity: Identity::default(),
+            size: None,
+            mtime: None,
+        })
+        .chain(names.iter().enumerate().map(|(i, name)| Record {
+            id: i as u64 + 2,
+            parent: 1,
+            root: 1,
+            name: name.to_vec(),
+            flags: 0,
+            identity: Identity {
+                device: 1,
+                key: 100 + i as u64,
+                birth: 1,
+            },
+            size: Some(i as u64),
+            mtime: Some(i as i64),
+        }))
+        .collect();
+        let built = Segment::build(
+            records.clone(),
+            vec![Root {
+                id: 1,
+                path: "/fixture".into(),
+                device: 1,
+            }],
+            3,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("segment.fx2");
+        built.save(&path).unwrap();
+        let loaded = unsafe { Segment::open(&path) }.unwrap();
+        for (slot, record) in records.iter().enumerate() {
+            assert_eq!(loaded.record(slot), *record);
+            let child = loaded.child(record.parent, &record.name).unwrap();
+            assert_eq!(loaded.raw_name(child), record.name.as_slice());
+        }
+        assert_eq!(loaded.search.name_count(), built.search.name_count());
+        for name in 0..built.search.name_count() as u32 {
+            assert_eq!(loaded.search.name(name), built.search.name(name));
+            assert!(loaded.search.files(name).eq(built.search.files(name)));
+        }
+        for query in [
+            "bar", "foo", "foobar", "me", "read", "ecole", "école", "strasse", "ss", "name", "x",
+            "o", "only", "lower", "-", ".",
+        ] {
+            assert_eq!(
+                loaded.search.search(query, 100),
+                built.search.oracle(query, 100)
+            );
+            assert_eq!(
+                loaded.search.search(query, 100),
+                built.search.search(query, 100)
+            );
+        }
+        // `bar` is a boundary match only because of the `fooBar` spelling.
+        let bar = loaded.search.search("bar", 100);
+        assert!(
+            bar.iter()
+                .any(|(tier, _)| *tier == crate::search::literal::Tier::Boundary)
+        );
+        // Lowercase names need no stored spelling.
+        let lower = records
+            .iter()
+            .position(|r| r.name == b"lower-only")
+            .unwrap();
+        assert_eq!(loaded.variants.get(lower), 0);
     }
 
     fn fixture() -> Segment {
@@ -720,7 +911,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("segment.fx2");
         segment.save(&path).unwrap();
-        assert_eq!(&std::fs::read(&path).unwrap()[..8], b"FXSEG004");
+        assert_eq!(&std::fs::read(&path).unwrap()[..8], b"FXSEG005");
         let reopened = unsafe { Segment::open(&path) }.unwrap();
         for (slot, record) in records.iter().enumerate() {
             assert_eq!(&reopened.record(slot), record);

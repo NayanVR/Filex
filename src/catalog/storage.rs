@@ -15,7 +15,7 @@ use std::{
 /// The on-disk segment format tag. A daemon and a segment worker must agree
 /// on it; it travels in the build request so a mismatch fails before any
 /// work rather than after (FIL-21).
-pub const SEGMENT_FORMAT: &[u8; 8] = b"FXSEG004";
+pub const SEGMENT_FORMAT: &[u8; 8] = b"FXSEG005";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Span {

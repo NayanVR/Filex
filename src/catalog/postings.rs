@@ -30,17 +30,21 @@ impl Postings {
         Ok(())
     }
 
-    pub fn build(lists: impl IntoIterator<Item = Vec<u32>>) -> Result<Self> {
+    pub fn build<L: AsRef<[u32]>>(lists: impl IntoIterator<Item = L>) -> Result<Self> {
         Self::build_internal(lists, false)
     }
-    pub fn build_runs(lists: impl IntoIterator<Item = Vec<u32>>) -> Result<Self> {
+    pub fn build_runs<L: AsRef<[u32]>>(lists: impl IntoIterator<Item = L>) -> Result<Self> {
         Self::build_internal(lists, true)
     }
-    fn build_internal(lists: impl IntoIterator<Item = Vec<u32>>, runs: bool) -> Result<Self> {
+    fn build_internal<L: AsRef<[u32]>>(
+        lists: impl IntoIterator<Item = L>,
+        runs: bool,
+    ) -> Result<Self> {
         let mut counts = Vec::new();
         let mut offsets = Vec::new();
         let mut bytes = Vec::new();
         for list in lists {
+            let list = list.as_ref();
             ensure!(bytes.len() <= u32::MAX as usize, "postings too large");
             offsets.push(bytes.len() as u32);
             ensure!(
