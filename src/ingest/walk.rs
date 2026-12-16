@@ -274,13 +274,15 @@ mod tests {
 
     /// IDs are breadth-first with siblings in native byte order, however the
     /// listers race, so a fresh walk's ID order is the catalog's child order.
+    /// Names stay distinct when case is ignored (macOS and Windows volumes
+    /// usually are case-insensitive); `Q` still sorts before lowercase.
     #[test]
     fn ids_follow_breadth_first_name_order() {
         let tree = tempfile::tempdir().unwrap();
         for dir in ["b", "a", "a/z", "a/y", "c"] {
             fs::create_dir_all(tree.path().join(dir)).unwrap();
         }
-        for file in ["b/2", "b/1", "a/z/9", "a/y/8", "C", "a/x", "c/0"] {
+        for file in ["b/2", "b/1", "a/z/9", "a/y/8", "Q", "a/x", "c/0"] {
             fs::write(tree.path().join(file), b"x").unwrap();
         }
         let root = Root {
@@ -297,11 +299,14 @@ mod tests {
                 &Default::default(),
                 |path, _, _| {
                     next += 1;
+                    // Compare by components: Windows separates with `\`.
+                    let relative = path.strip_prefix(tree.path()).unwrap();
                     allocated.push(
-                        path.strip_prefix(tree.path())
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned(),
+                        relative
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("/"),
                     );
                     next
                 },
@@ -312,7 +317,7 @@ mod tests {
             assert_eq!(
                 allocated,
                 [
-                    "", "C", "a", "b", "c", "a/x", "a/y", "a/z", "b/1", "b/2", "c/0", "a/y/8",
+                    "", "Q", "a", "b", "c", "a/x", "a/y", "a/z", "b/1", "b/2", "c/0", "a/y/8",
                     "a/z/9"
                 ]
             );
