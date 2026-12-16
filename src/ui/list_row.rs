@@ -137,7 +137,7 @@ pub fn search_label(
     // On the accent-tinted selected row the accent match would sink in:
     // bright text there, the weight still marks it.
     let hit = gpui::HighlightStyle {
-        color: Some(gpui::rgb_to_hsla(if selected {
+        color: Some(gpui::Hsla::from(if selected {
             theme.text
         } else {
             theme.accent

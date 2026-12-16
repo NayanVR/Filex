@@ -58,6 +58,14 @@ pub fn run(browse: Browse) {
             }
             cx.spawn(async move |cx| {
                 use futures::StreamExt as _;
+                let window = match window.await {
+                    Ok(window) => window,
+                    Err(error) => {
+                        tracing::error!(%error, "failed to open the main window");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
                 while let Some(browse) = launch_rx.next().await {
                     tracing::info!("forwarded launch");
                     let applied = window.update(cx, |workspace, window, cx| {
@@ -115,7 +123,7 @@ pub(super) fn open_workspace_window(
     title: Option<SharedString>,
     cx: &mut App,
     setup: impl FnOnce(&mut Workspace, &mut Context<Workspace>) + 'static,
-) -> gpui::WindowHandle<Workspace> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<Workspace>>> {
     let bounds = Bounds::centered(None, window_size, cx);
     let mut titlebar = platform::titlebar_options();
     if title.is_some() {
@@ -177,5 +185,4 @@ pub(super) fn open_workspace_window(
             workspace
         },
     )
-    .expect("failed to open the main window")
 }

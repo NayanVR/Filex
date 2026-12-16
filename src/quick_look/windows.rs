@@ -63,7 +63,7 @@ fn helper_rect(rect: SurfaceRect) -> Rect {
 /// GDI's 0x00BBGGRR for an opaque theme colour.
 fn colorref(color: Rgba) -> u32 {
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
-    channel(color.red) | channel(color.green) << 8 | channel(color.blue) << 16
+    channel(color.r) | channel(color.g) << 8 | channel(color.b) << 16
 }
 
 fn hwnd_of(window: &Window) -> anyhow::Result<isize> {

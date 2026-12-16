@@ -583,7 +583,7 @@ impl Workspace {
         modifiers: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
-        if modifiers.secondary() {
+        if modifiers.secondary(cx) {
             self.active_selection_mut().toggle(ix);
         } else if modifiers.shift {
             self.active_selection_mut().range_to(ix);

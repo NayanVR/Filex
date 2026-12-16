@@ -221,7 +221,7 @@ impl Workspace {
             } else {
                 match shortcuts::validate(
                     id,
-                    &stroke.unparse(),
+                    &stroke.unparse(shortcuts::HOST_OS),
                     &self.settings.read(cx).settings().keyboard_shortcuts,
                 ) {
                     Ok(chord) => {
@@ -310,7 +310,7 @@ impl Workspace {
         );
         let mut page = ui::settings_pane::page(section.label())
             .track_scroll(&self.settings_scroll.handle)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if this.settings_scroll.wheel(event, window.line_height()) {
                     cx.notify();
                 }

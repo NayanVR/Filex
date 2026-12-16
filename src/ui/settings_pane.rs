@@ -166,7 +166,7 @@ pub fn swatch(
     let ring = if selected {
         theme.text
     } else {
-        gpui::hsla_to_rgba(transparent_black())
+        gpui::Rgba::from(transparent_black())
     };
     div()
         .id(id)

@@ -53,7 +53,7 @@ pub fn shell_backdrop(theme: &theme::Theme) -> Background {
 /// The 1px specular top edge of a raised or glass surface: an inset
 /// highlight, painted inside the box over its fill.
 pub fn sheen(theme: &theme::Theme) -> BoxShadow {
-    BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(theme.sheen))
+    BoxShadow::new(px(0.), px(1.), gpui::Hsla::from(theme.sheen))
         .blur_radius(px(0.))
         .inset()
 }
@@ -62,7 +62,7 @@ pub fn sheen(theme: &theme::Theme) -> BoxShadow {
 /// shadow plus a broad ambient one that lifts it off the shell without the
 /// hard bottom edge of gpui's stacked `shadow_sm`, and the lit top edge.
 pub fn soft_shadow(theme: &theme::Theme) -> Vec<BoxShadow> {
-    let shadow = gpui::rgb_to_hsla(theme.shadow);
+    let shadow = gpui::Hsla::from(theme.shadow);
     vec![
         BoxShadow::new(px(0.), px(1.), shadow).blur_radius(px(3.)),
         BoxShadow::new(px(0.), px(8.), shadow)
@@ -76,21 +76,21 @@ pub fn soft_shadow(theme: &theme::Theme) -> Vec<BoxShadow> {
 /// focused field): a small contact shadow and the lit top edge.
 pub fn raised(theme: &theme::Theme) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(theme.shadow)).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(1.), gpui::Hsla::from(theme.shadow)).blur_radius(px(2.)),
         sheen(theme),
     ]
 }
 
 /// The glass material for anything that floats over content: a translucent
-/// tint over a blurred copy of what's behind it (gpui-ce's in-window
-/// `backdrop_blur`, so the window itself stays opaque and keeps ClearType),
-/// a hairline edge, a lit top edge and a deep, soft drop shadow. With
-/// transparency off ([`theme::Theme::blur`] = 0) it is an opaque card.
+/// tint, a hairline edge, a lit top edge and a deep, soft drop shadow. With
+/// transparency off it is an opaque card.
 ///
-/// Callers set the shape (radius) themselves; the blur follows it.
+/// ponytail: upstream GPUI has no in-window backdrop blur, so the tint sits
+/// over unblurred content and [`theme::Theme::blur`] is unused; restore the
+/// blur if upstream gains one.
 pub fn glass<E: Styled>(element: E, theme: &theme::Theme) -> E {
-    let shadow = gpui::rgb_to_hsla(theme.float_shadow);
-    let element = element
+    let shadow = gpui::Hsla::from(theme.float_shadow);
+    element
         .border_1()
         .border_color(theme.glass_edge)
         .bg(theme.glass)
@@ -102,12 +102,7 @@ pub fn glass<E: Styled>(element: E, theme: &theme::Theme) -> E {
                 .blur_radius(px(6.))
                 .spread_radius(px(-2.)),
             sheen(theme),
-        ]);
-    if theme.blur > 0. {
-        element.backdrop_blur(px(theme.blur))
-    } else {
-        element
-    }
+        ])
 }
 
 /// A transient popover over the browse view — context and dropdown menus:

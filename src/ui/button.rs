@@ -112,15 +112,15 @@ fn filled(theme: &Theme, base: Stateful<Div>, fill: Rgba, ink: Rgba) -> Stateful
 
 fn fill_shadow(theme: &Theme) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(theme.float_shadow)).blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(fixed::gloss())).inset(),
-        BoxShadow::new(px(0.), px(-1.), gpui::rgb_to_hsla(fixed::lip())).inset(),
+        BoxShadow::new(px(0.), px(1.), gpui::Hsla::from(theme.float_shadow)).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(1.), gpui::Hsla::from(fixed::gloss())).inset(),
+        BoxShadow::new(px(0.), px(-1.), gpui::Hsla::from(fixed::lip())).inset(),
     ]
 }
 
 fn control_shadow(theme: &Theme) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(theme.shadow)).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(1.), gpui::Hsla::from(theme.shadow)).blur_radius(px(2.)),
         super::sheen(theme),
     ]
 }

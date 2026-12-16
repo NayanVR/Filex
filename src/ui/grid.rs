@@ -6,7 +6,9 @@
 //! the visible rows — never one element per file. The column math is a
 //! pure function so it can be unit-tested without GPUI.
 
-use gpui::{App, Div, ElementId, LineFragment, Stateful, div, font, prelude::*, px};
+use gpui::{
+    App, Div, ElementId, IndentAdjustment, LineFragment, Stateful, div, font, prelude::*, px,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::theme::Theme;
@@ -160,14 +162,18 @@ pub fn card_name(
         .text_system()
         .line_wrapper(font(super::fonts::UI_FONT_FAMILY), px(NAME_FONT_SIZE));
     let fragments = [LineFragment::text(&name)];
-    let mut boundaries = wrapper.wrap_line(&fragments, width);
+    let mut boundaries = wrapper.wrap_line(&fragments, width, IndentAdjustment::NoIndent);
     let boundary = boundaries.next().map_or(name.len(), |boundary| boundary.ix);
     drop(boundaries);
     let (first, second) = split_filename(&name, friendly_break(&name, boundary));
     // A second line that still doesn't fit loses its middle, not its end:
     // the extension is the part that tells two long names apart.
     let fits = wrapper
-        .wrap_line(&[LineFragment::text(second)], width)
+        .wrap_line(
+            &[LineFragment::text(second)],
+            width,
+            IndentAdjustment::NoIndent,
+        )
         .next();
     let truncated = fits.is_some();
     let label = div()

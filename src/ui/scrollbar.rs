@@ -82,15 +82,9 @@ pub fn scrollbar(
     state: ScrollbarState,
     theme: &Theme,
 ) -> ScrollbarDecoration {
-    let base = gpui::rgb_to_hsla(theme.text_dim);
-    let idle = Hsla {
-        alpha: 0.30,
-        ..base
-    };
-    let hover = Hsla {
-        alpha: 0.55,
-        ..base
-    };
+    let base = gpui::Hsla::from(theme.text_dim);
+    let idle = Hsla { a: 0.30, ..base };
+    let hover = Hsla { a: 0.55, ..base };
     ScrollbarDecoration {
         handle,
         state,
@@ -217,14 +211,6 @@ pub struct ScrollbarLayout {
     /// Maximum scrollable distance (content minus viewport).
     max_scroll: f32,
     active: bool,
-}
-
-impl IntoElement for Scrollbar {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Scrollbar {

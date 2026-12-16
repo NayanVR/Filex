@@ -184,11 +184,11 @@ pub fn tag_chip(
             let solid = fixed::tag(c);
             (
                 Rgba {
-                    alpha: 0x1f as f32 / 255.,
+                    a: 0x1f as f32 / 255.,
                     ..solid
                 },
                 Rgba {
-                    alpha: 0x33 as f32 / 255.,
+                    a: 0x33 as f32 / 255.,
                     ..solid
                 },
             )

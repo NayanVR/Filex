@@ -18,9 +18,9 @@ pub fn keycap_on(ink: gpui::Rgba, label: impl Into<SharedString>) -> Div {
         .min_w(px(18.))
         .px(px(5.))
         .rounded(px(5.))
-        .bg(gpui::Rgba { alpha: 0.16, ..ink })
+        .bg(gpui::Rgba { a: 0.16, ..ink })
         .text_xs()
-        .text_color(gpui::Rgba { alpha: 0.85, ..ink })
+        .text_color(gpui::Rgba { a: 0.85, ..ink })
         .child(label.into())
 }
 

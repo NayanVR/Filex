@@ -85,19 +85,22 @@ pub fn run_picker() {
                 cx,
                 move |ws, cx| ws.enter_picker(request, cx),
             );
-            // Read the handle inside the update, move the window outside
-            // it (see `owner_attacher`).
-            let attach = owner.and_then(|owner| {
-                window
-                    .update(cx, |_, window, _| platform::owner_attacher(window, owner))
-                    .ok()
-                    .flatten()
-            });
-            if let Some(attach) = attach {
-                cx.foreground_executor()
-                    .spawn(async move { attach() })
-                    .detach();
-            }
+            cx.spawn(async move |cx| {
+                let window = window.await?;
+                // Read the handle inside the update, move the window
+                // outside it (see `owner_attacher`).
+                let attach = owner.and_then(|owner| {
+                    window
+                        .update(cx, |_, window, _| platform::owner_attacher(window, owner))
+                        .ok()
+                        .flatten()
+                });
+                if let Some(attach) = attach {
+                    attach();
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_log_err(cx);
         });
 }
 
