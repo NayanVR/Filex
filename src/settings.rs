@@ -296,6 +296,47 @@ impl Settings {
         self.folder_icons.retain(|path, _| !path.starts_with(root));
     }
 
+    /// Pin a folder to the sidebar's Favorites, appending it at the end.
+    /// Idempotent: false when it is already pinned.
+    pub fn pin_favorite(&mut self, path: PathBuf) -> bool {
+        if self.favorites.iter().any(|p| p == &path) {
+            return false;
+        }
+        self.favorites.push(path);
+        true
+    }
+
+    /// Remove `path` from Favorites. Absent paths are a no-op.
+    pub fn unpin_favorite(&mut self, path: &Path) {
+        self.favorites.retain(|p| p != path);
+    }
+
+    /// Move a favorite up (`delta < 0`) or down, clamped to the ends of
+    /// the list. Absent paths are ignored.
+    pub fn move_favorite(&mut self, path: &Path, delta: isize) {
+        let favorites = &mut self.favorites;
+        // `position` only matches in a non-empty list, so the clamp's
+        // upper bound is never below 0 (which would panic).
+        if let Some(i) = favorites.iter().position(|p| p == path) {
+            let last = favorites.len() as isize - 1;
+            let j = (i as isize).saturating_add(delta).clamp(0, last) as usize;
+            if i != j {
+                let item = favorites.remove(i);
+                favorites.insert(j, item);
+            }
+        }
+    }
+
+    /// Collapse the sidebar section `id`, or expand it if it is collapsed.
+    pub fn toggle_section(&mut self, id: &str) {
+        let sections = &mut self.collapsed_sections;
+        if let Some(i) = sections.iter().position(|s| s == id) {
+            sections.remove(i);
+        } else {
+            sections.push(id.to_string());
+        }
+    }
+
     /// Load settings from `file`. A missing file is first launch, not an
     /// error: first-run defaults.
     /// A file that exists but doesn't parse *is* an error, so the caller
@@ -440,6 +481,92 @@ mod installer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn favorites(settings: &Settings) -> Vec<&str> {
+        settings
+            .favorites
+            .iter()
+            .map(|p| p.to_str().unwrap_or_default())
+            .collect()
+    }
+
+    fn with_favorites(paths: &[&str]) -> Settings {
+        Settings {
+            favorites: paths.iter().map(PathBuf::from).collect(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn pin_favorite_appends_once() {
+        let mut settings = with_favorites(&["/a"]);
+        assert!(settings.pin_favorite(PathBuf::from("/b")));
+        assert!(!settings.pin_favorite(PathBuf::from("/b")));
+        assert!(!settings.pin_favorite(PathBuf::from("/a")));
+        assert_eq!(favorites(&settings), ["/a", "/b"]);
+    }
+
+    #[test]
+    fn unpin_favorite_removes_only_that_path() {
+        let mut settings = with_favorites(&["/a", "/b", "/c"]);
+        settings.unpin_favorite(Path::new("/b"));
+        assert_eq!(favorites(&settings), ["/a", "/c"]);
+        settings.unpin_favorite(Path::new("/missing"));
+        assert_eq!(favorites(&settings), ["/a", "/c"]);
+    }
+
+    #[test]
+    fn move_favorite_is_a_no_op_at_the_ends() {
+        let mut settings = with_favorites(&["/a", "/b", "/c"]);
+        settings.move_favorite(Path::new("/a"), -1);
+        settings.move_favorite(Path::new("/c"), 1);
+        assert_eq!(favorites(&settings), ["/a", "/b", "/c"]);
+    }
+
+    #[test]
+    fn move_favorite_shifts_a_middle_item_by_one() {
+        let mut settings = with_favorites(&["/a", "/b", "/c"]);
+        settings.move_favorite(Path::new("/b"), -1);
+        assert_eq!(favorites(&settings), ["/b", "/a", "/c"]);
+        settings.move_favorite(Path::new("/a"), 1);
+        assert_eq!(favorites(&settings), ["/b", "/c", "/a"]);
+    }
+
+    #[test]
+    fn move_favorite_clamps_large_deltas() {
+        let mut settings = with_favorites(&["/a", "/b", "/c", "/d"]);
+        settings.move_favorite(Path::new("/b"), 100);
+        assert_eq!(favorites(&settings), ["/a", "/c", "/d", "/b"]);
+        settings.move_favorite(Path::new("/d"), -100);
+        assert_eq!(favorites(&settings), ["/d", "/a", "/c", "/b"]);
+        settings.move_favorite(Path::new("/c"), isize::MAX);
+        settings.move_favorite(Path::new("/a"), isize::MIN);
+        assert_eq!(favorites(&settings), ["/a", "/d", "/b", "/c"]);
+    }
+
+    #[test]
+    fn move_favorite_ignores_absent_paths_and_empty_lists() {
+        let mut settings = with_favorites(&["/a", "/b"]);
+        settings.move_favorite(Path::new("/missing"), 1);
+        assert_eq!(favorites(&settings), ["/a", "/b"]);
+
+        let mut empty = Settings::default();
+        empty.move_favorite(Path::new("/a"), 1);
+        empty.move_favorite(Path::new("/a"), -1);
+        assert!(empty.favorites.is_empty());
+    }
+
+    #[test]
+    fn toggle_section_adds_then_removes_only_that_id() {
+        let mut settings = Settings {
+            collapsed_sections: vec!["recents".into()],
+            ..Settings::default()
+        };
+        settings.toggle_section("favorites");
+        assert_eq!(settings.collapsed_sections, ["recents", "favorites"]);
+        settings.toggle_section("favorites");
+        assert_eq!(settings.collapsed_sections, ["recents"]);
+    }
 
     #[test]
     fn defaults_match_the_documented_shape() {
