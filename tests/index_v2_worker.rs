@@ -41,7 +41,7 @@ fn input(path: &Path, records: impl IntoIterator<Item = Record>) {
     serde_json::to_writer(
         &mut file,
         &serde_json::json!({
-            "version": 3,
+            "version": 4,
             "sequence": 7,
             "roots": roots,
             "tombstones": null,

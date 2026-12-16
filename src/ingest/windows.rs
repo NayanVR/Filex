@@ -57,7 +57,8 @@ impl RawEntry {
     /// Assumes NTFS semantics, matching `ingest::identity`'s
     /// `GetFileInformationByHandle` route field for field: the 64-bit
     /// `FileId` is the file reference number that call splits into
-    /// `nFileIndexHigh/Low`, and `birth` is the raw creation FILETIME. A
+    /// `nFileIndexHigh/Low`, and `birth` is the creation FILETIME in
+    /// milliseconds ([`Identity::birth_from_filetime`]). A
     /// filesystem without stable IDs (FAT) reports what that call would.
     pub fn stat(&self, volume_serial: u32) -> Stat {
         let is_symlink = self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -66,7 +67,7 @@ impl RawEntry {
             identity: Identity {
                 device: volume_serial as u64,
                 key: self.file_id as u64,
-                birth: self.creation_time as u64,
+                birth: Identity::birth_from_filetime(self.creation_time as u64),
             },
             is_dir: !is_symlink && self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             is_symlink,
@@ -336,7 +337,10 @@ mod tests {
         let file = entries[2].stat(0xBEEF);
         assert_eq!(file.identity.device, 0xBEEF);
         assert_eq!(file.identity.key, 0x0001_0000_0000_002a, "full 64-bit FRN");
-        assert_eq!(file.identity.birth, (UNIX_EPOCH_INTERVALS + 7) as u64);
+        assert_eq!(
+            file.identity.birth,
+            Identity::birth_from_filetime((UNIX_EPOCH_INTERVALS + 7) as u64)
+        );
         assert_eq!((file.size, file.mtime), (1234, Some(42)));
         assert!(!file.is_dir && !file.is_symlink);
         assert!(entries[3].stat(1).is_dir);

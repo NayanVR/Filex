@@ -2,6 +2,7 @@
 use crate::catalog::{
     postings::{Postings, PostingsImage},
     storage::{Reader, Writer},
+    strings::{Strings, StringsImage},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -11,12 +12,14 @@ const MAX_NAMES_PER_KEY: usize = 64;
 const MAX_CANDIDATES: usize = 256;
 
 pub struct FuzzyIndex {
-    keys: Vec<String>,
+    keys: Strings,
     postings: Postings,
 }
+/// Keys are a front-coded string list rather than metadata JSON: on a large
+/// disk they are up to 100,000 short strings.
 #[derive(Serialize, Deserialize)]
 pub struct FuzzyImage {
-    keys: Vec<String>,
+    keys: StringsImage,
     postings: PostingsImage,
 }
 impl FuzzyIndex {
@@ -80,7 +83,14 @@ impl FuzzyIndex {
         }
         let mut entries: Vec<_> = dict.into_iter().collect();
         entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        let (keys, lists) = entries.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
+        let mut keys = Strings::default();
+        keys.offsets.push(0);
+        let mut lists = Vec::with_capacity(entries.len());
+        for (key, list) in entries {
+            keys.text.extend_from_slice(key.as_bytes());
+            keys.offsets.push(u32::try_from(keys.text.len())?);
+            lists.push(list);
+        }
         Ok(Self {
             keys,
             postings: Postings::build(lists)?,
@@ -92,7 +102,7 @@ impl FuzzyIndex {
         }
         let mut found = BTreeMap::new();
         let mut look = |key: String, acronym: bool| {
-            if let Ok(i) = self.keys.binary_search(&key) {
+            if let Ok(i) = self.keys.binary_search(key.as_bytes()) {
                 for id in self.postings.get(i as u32) {
                     found
                         .entry(id)
@@ -110,20 +120,20 @@ impl FuzzyIndex {
     }
     pub fn save(&self, w: &mut Writer) -> Result<FuzzyImage> {
         Ok(FuzzyImage {
-            keys: self.keys.clone(),
+            keys: crate::catalog::strings::save(
+                w,
+                (0..self.keys.len()).map(|i| self.keys.get(i)),
+                true,
+            )?,
             postings: self.postings.save(w)?,
         })
     }
     pub fn load(r: &Reader, i: FuzzyImage) -> Result<Self> {
         let postings = Postings::load(r, i.postings)?;
-        anyhow::ensure!(
-            i.keys.len() == postings.len() && i.keys.windows(2).all(|w| w[0] < w[1]),
-            "invalid fuzzy keys"
-        );
-        Ok(Self {
-            keys: i.keys,
-            postings,
-        })
+        // The string list itself rejects unsorted or duplicate keys.
+        let keys = crate::catalog::strings::load(r, i.keys)?;
+        anyhow::ensure!(keys.len() == postings.len(), "invalid fuzzy keys");
+        Ok(Self { keys, postings })
     }
     pub fn validate(&self, names: usize) -> Result<()> {
         for i in 0..self.keys.len() {
@@ -135,9 +145,7 @@ impl FuzzyIndex {
         Ok(())
     }
     pub fn bytes(&self) -> usize {
-        self.keys.capacity() * std::mem::size_of::<String>()
-            + self.keys.iter().map(|s| s.capacity()).sum::<usize>()
-            + self.postings.bytes()
+        self.keys.bytes() + self.postings.bytes()
     }
 }
 /// Every one-char deletion of `s`, sorted (duplicates adjacent), written
@@ -343,7 +351,7 @@ mod tests {
         let long = "a".repeat(25);
         let name = format!("ab {long}");
         let fuzzy = index(&[(&name, &[0, 3])]);
-        assert!(fuzzy.keys.iter().all(|k| !k.starts_with("d:ab")));
+        assert!((0..fuzzy.keys.len()).all(|i| !fuzzy.keys.get(i).starts_with(b"d:ab")));
         assert!(fuzzy.candidates(&long[..24]).is_empty());
     }
 
@@ -402,6 +410,6 @@ mod tests {
         // not (it may still share delete keys admitted earlier).
         assert!(ids(&fuzzy.candidates(&words[0])).contains(&0));
         let last = format!("d:{}", words[words.len() - 1]);
-        assert!(fuzzy.keys.binary_search(&last).is_err());
+        assert!(fuzzy.keys.binary_search(last.as_bytes()).is_err());
     }
 }

@@ -1,4 +1,5 @@
-//! Numbered generation publication: retain the latest two valid manifests.
+//! Numbered generation publication. The writer retains only the newest valid
+//! manifest (see `daemon::writer::RETAINED_GENERATIONS`).
 //! Windows and POSIX both support durable exclusive creation of a new slot.
 use super::segment::Root;
 use anyhow::{Result, ensure};

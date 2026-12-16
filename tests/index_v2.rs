@@ -355,7 +355,7 @@ fn checkpoint_keeps_fallback_tail() {
     );
 }
 #[test]
-fn self_exclusion_bursts_and_corrupt_generation_fallback() {
+fn self_exclusion_bursts_and_corrupt_generation_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = root.join("database");
@@ -405,7 +405,7 @@ fn self_exclusion_bursts_and_corrupt_generation_fallback() {
     assert!(page.hits.iter().all(|h| !h.path.starts_with(&data)));
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap();
-    // A restart produces another independently recoverable generation.
+    // A restart publishes a new generation and retires the previous one.
     let stop = Arc::new(AtomicBool::new(false));
     let shutdown = stop.clone();
     let path = data.clone();
@@ -417,7 +417,9 @@ fn self_exclusion_bursts_and_corrupt_generation_fallback() {
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap();
     let manifests = filex::catalog::manifest::candidates(&data).unwrap();
-    assert!(manifests.len() >= 2);
+    assert_eq!(manifests.len(), 1, "only the newest generation is kept");
+    // With no older generation to fall back to, a corrupt one is rebuilt by
+    // the startup reconcile.
     let latest = data.join(&manifests[0].1.segment);
     std::fs::write(latest, b"corrupt").unwrap();
     std::fs::write(root.join("offline.txt"), b"offline").unwrap();
