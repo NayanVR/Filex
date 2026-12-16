@@ -28,9 +28,11 @@ use std::{
 
 /// Version 3 adds delta tombstones; an older worker must reject it rather
 /// than silently build a delta without them.
-const REQUEST_VERSION: u32 = 3;
-const RECORD_HEADER_BYTES: usize = 66;
+const REQUEST_VERSION: u32 = 4;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
+/// Names are bounded so one record stays within `MAX_RECORD_BYTES`
+/// whatever its varint metadata takes.
+const MAX_NAME_BYTES: usize = MAX_RECORD_BYTES as usize - 128;
 /// The header carries a delta's tombstones: ~21 bytes each in JSON.
 const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ERROR_BYTES: u64 = 16 * 1024;
@@ -834,65 +836,117 @@ fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-// Private worker spool: a JSON header followed by fixed-width metadata and raw
-// name bytes. This is scratch, not the durable WAL or segment format.
+// Private worker spool: a JSON header followed by self-contained records of
+// varint metadata and raw name bytes, about half the size of fixed-width
+// records. Each record still starts at a known offset, so the worker can seek
+// to them in ID order. This is scratch, not the durable WAL or segment format.
 // Public only for the worker-process integration tests.
 #[doc(hidden)]
 pub fn write_record(writer: &mut impl Write, record: &Record) -> Result<()> {
+    use crate::catalog::strings::put;
     ensure!(
-        record.name.len() <= MAX_RECORD_BYTES as usize - RECORD_HEADER_BYTES,
+        record.name.len() <= MAX_NAME_BYTES,
         "segment build record exceeds size limit"
     );
-    let mut header = [0u8; RECORD_HEADER_BYTES];
-    header[0..8].copy_from_slice(&record.id.to_le_bytes());
-    header[8..16].copy_from_slice(&record.parent.to_le_bytes());
-    header[16..20].copy_from_slice(&record.root.to_le_bytes());
-    header[20] = record.flags;
-    header[21] = u8::from(record.size.is_some()) | (u8::from(record.mtime.is_some()) << 1);
-    header[22..30].copy_from_slice(&record.identity.device.to_le_bytes());
-    header[30..38].copy_from_slice(&record.identity.key.to_le_bytes());
-    header[38..46].copy_from_slice(&record.identity.birth.to_le_bytes());
-    header[46..54].copy_from_slice(&record.size.unwrap_or(0).to_le_bytes());
-    header[54..62].copy_from_slice(&record.mtime.unwrap_or(0).to_le_bytes());
-    header[62..66].copy_from_slice(&(record.name.len() as u32).to_le_bytes());
-    writer.write_all(&header)?;
-    writer.write_all(&record.name)?;
+    let mut bytes = Vec::with_capacity(48 + record.name.len());
+    put(&mut bytes, record.id);
+    put(&mut bytes, record.parent);
+    put(&mut bytes, u64::from(record.root));
+    bytes.push(record.flags);
+    bytes.push(u8::from(record.size.is_some()) | (u8::from(record.mtime.is_some()) << 1));
+    put(&mut bytes, record.identity.device);
+    put(&mut bytes, record.identity.key);
+    put(&mut bytes, record.identity.birth);
+    if let Some(size) = record.size {
+        put(&mut bytes, size);
+    }
+    if let Some(mtime) = record.mtime {
+        // Zigzag keeps small negative times short.
+        put(&mut bytes, ((mtime << 1) ^ (mtime >> 63)) as u64);
+    }
+    put(&mut bytes, record.name.len() as u64);
+    bytes.extend_from_slice(&record.name);
+    writer.write_all(&bytes)?;
     Ok(())
 }
 
-fn read_record(reader: &mut impl BufRead) -> Result<Option<Record>> {
-    let mut header = [0u8; RECORD_HEADER_BYTES];
-    if reader.read(&mut header[..1])? == 0 {
+/// One spool record and its encoded length, or `None` at a clean end.
+fn read_record(reader: &mut impl BufRead) -> Result<Option<(Record, u64)>> {
+    let mut length = 0u64;
+    let mut byte = |reader: &mut dyn BufRead| -> Result<u8> {
+        let mut b = [0];
+        reader
+            .read_exact(&mut b)
+            .context("truncated segment build record")?;
+        length += 1;
+        Ok(b[0])
+    };
+    let mut first = [0];
+    if reader.read(&mut first)? == 0 {
         return Ok(None);
     }
+    let mut varint = |reader: &mut dyn BufRead, mut first: Option<u8>| -> Result<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = match first.take() {
+                Some(b) => b,
+                None => byte(reader)?,
+            };
+            value |= u64::from(b & 127) << shift;
+            if b & 128 == 0 {
+                ensure!(shift < 63 || b <= 1, "invalid spool varint");
+                return Ok(value);
+            }
+        }
+        anyhow::bail!("invalid spool varint")
+    };
+    let id = varint(reader, Some(first[0]))?;
+    let parent = varint(reader, None)?;
+    let root = u32::try_from(varint(reader, None)?)?;
+    let mut fixed = [0u8; 2];
     reader
-        .read_exact(&mut header[1..])
+        .read_exact(&mut fixed)
         .context("truncated segment build record")?;
-    ensure!(header[21] & !3 == 0, "invalid record presence bits");
-    let size = u32::from_le_bytes(header[62..66].try_into()?) as usize;
+    let [flags, presence] = fixed;
+    ensure!(presence & !3 == 0, "invalid record presence bits");
+    let device = varint(reader, None)?;
+    let key = varint(reader, None)?;
+    let birth = varint(reader, None)?;
+    let size = if presence & 1 != 0 {
+        Some(varint(reader, None)?)
+    } else {
+        None
+    };
+    let mtime = if presence & 2 != 0 {
+        let z = varint(reader, None)?;
+        Some(((z >> 1) as i64) ^ -((z & 1) as i64))
+    } else {
+        None
+    };
+    let size_of_name = varint(reader, None)? as usize;
     ensure!(
-        size <= MAX_RECORD_BYTES as usize - RECORD_HEADER_BYTES,
+        size_of_name <= MAX_NAME_BYTES,
         "segment build record exceeds size limit"
     );
-    let mut name = vec![0; size];
+    let mut name = vec![0; size_of_name];
     reader
         .read_exact(&mut name)
         .context("truncated segment build name")?;
-    Ok(Some(Record {
-        id: u64::from_le_bytes(header[0..8].try_into()?),
-        parent: u64::from_le_bytes(header[8..16].try_into()?),
-        root: u32::from_le_bytes(header[16..20].try_into()?),
-        flags: header[20],
-        identity: crate::catalog::segment::Identity {
-            device: u64::from_le_bytes(header[22..30].try_into()?),
-            key: u64::from_le_bytes(header[30..38].try_into()?),
-            birth: u64::from_le_bytes(header[38..46].try_into()?),
+    // The first byte, the two fixed bytes and the name were read directly.
+    let length = length + 3 + size_of_name as u64;
+    Ok(Some((
+        Record {
+            id,
+            parent,
+            root,
+            flags,
+            identity: crate::catalog::segment::Identity { device, key, birth },
+            size,
+            mtime,
+            name,
         },
-        size: (header[21] & 1 != 0).then(|| u64::from_le_bytes(header[46..54].try_into().unwrap())),
-        mtime: (header[21] & 2 != 0)
-            .then(|| i64::from_le_bytes(header[54..62].try_into().unwrap())),
-        name,
-    }))
+        length,
+    )))
 }
 
 fn run_process(input: &Path, output: &Path, errors: &Path, stop: &AtomicBool) -> Result<()> {
@@ -979,12 +1033,9 @@ fn compile(input: &Path, output: &Path) -> Result<()> {
     // Sort compact (ID, offset) pairs, never a second arena of complete records.
     let mut order = Vec::new();
     let mut position = header_bytes as u64;
-    loop {
-        let Some(record) = read_record(&mut reader)? else {
-            break;
-        };
+    while let Some((record, length)) = read_record(&mut reader)? {
         order.push((record.id, position));
-        position += (RECORD_HEADER_BYTES + record.name.len()) as u64;
+        position += length;
     }
     order.sort_unstable();
     ensure!(
@@ -999,8 +1050,9 @@ fn compile(input: &Path, output: &Path) -> Result<()> {
             if position != offset {
                 reader.seek(SeekFrom::Start(offset))?;
             }
-            let record = read_record(&mut reader)?.context("truncated segment build input")?;
-            position = offset + (RECORD_HEADER_BYTES + record.name.len()) as u64;
+            let (record, length) =
+                read_record(&mut reader)?.context("truncated segment build input")?;
+            position = offset + length;
             Ok(record)
         })();
         match record {
@@ -1017,6 +1069,11 @@ fn compile(input: &Path, output: &Path) -> Result<()> {
         return Err(error);
     }
     let mut segment = segment?;
+    // Every record is in memory now. Removing the spool before writing the
+    // output keeps the two (each about a segment's size or more) from
+    // occupying the disk at once; the owner's cleanup tolerates it missing.
+    drop(reader);
+    let _ = std::fs::remove_file(input);
     segment.tombstones = tombstones;
     segment.save(output)
 }
@@ -1096,14 +1153,42 @@ mod tests {
             let mut encoded = Vec::new();
             write_record(&mut encoded, &record).unwrap();
             let mut reader = encoded.as_slice();
-            assert_eq!(read_record(&mut reader).unwrap(), Some(record));
+            assert_eq!(
+                read_record(&mut reader).unwrap(),
+                Some((record.clone(), encoded.len() as u64))
+            );
             assert!(read_record(&mut reader).unwrap().is_none());
             for end in 1..encoded.len() {
                 assert!(read_record(&mut &encoded[..end]).is_err());
             }
-            encoded[62..66].copy_from_slice(&u32::MAX.to_le_bytes());
-            assert!(read_record(&mut encoded.as_slice()).is_err());
+            // An oversized name length is refused before allocating it.
+            let name_at = encoded.len() - record.name.len() - 1;
+            let mut oversized = encoded[..name_at].to_vec();
+            crate::catalog::strings::put(&mut oversized, MAX_RECORD_BYTES);
+            assert!(read_record(&mut oversized.as_slice()).is_err());
         }
+    }
+
+    /// Typical records take well under half the old 66-byte fixed header.
+    #[test]
+    fn spool_records_are_compact() {
+        let record = Record {
+            id: 1_234_567,
+            parent: 1_234_000,
+            root: 1,
+            name: b"index.js".to_vec(),
+            flags: 0,
+            identity: crate::catalog::segment::Identity {
+                device: 66306,
+                key: 9_876_543,
+                birth: 1_765_432_100_123,
+            },
+            size: Some(4_321),
+            mtime: Some(1_765_432_100),
+        };
+        let mut encoded = Vec::new();
+        write_record(&mut encoded, &record).unwrap();
+        assert!(encoded.len() - record.name.len() <= 32, "{}", encoded.len());
     }
 
     #[test]
@@ -1269,7 +1354,7 @@ mod tests {
         let (_, unavailable) = enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
         let mut reader = std::io::Cursor::new(spool);
         let mut records = Vec::new();
-        while let Some(record) = read_record(&mut reader).unwrap() {
+        while let Some((record, _)) = read_record(&mut reader).unwrap() {
             records.push(record);
         }
         // The worker sorts by ID too.
@@ -1332,7 +1417,7 @@ mod tests {
         enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
         let mut reader = std::io::Cursor::new(spool);
         let mut names = Vec::new();
-        while let Some(record) = read_record(&mut reader).unwrap() {
+        while let Some((record, _)) = read_record(&mut reader).unwrap() {
             names.push(String::from_utf8_lossy(&record.name).into_owned());
         }
         assert!(names.contains(&"kept.txt".into()), "{names:?}");

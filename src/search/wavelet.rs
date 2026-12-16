@@ -1,8 +1,6 @@
 //! Packed bitvectors and ranked, distinct wavelet-matrix range retrieval.
 //! A query visits occupied value prefixes; it never enumerates occurrences.
-use crate::catalog::storage::{Packed, Reader, Span, Writer};
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use crate::catalog::storage::Packed;
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -13,12 +11,6 @@ pub struct RankBits {
 }
 
 impl RankBits {
-    pub(crate) fn remap(&mut self, reader: &Reader) -> Result<()> {
-        self.words.remap(reader)?;
-        self.ranks.remap(reader)?;
-        Ok(())
-    }
-
     pub fn new(bits: impl IntoIterator<Item = bool>) -> Self {
         let mut words = Vec::<u64>::new();
         let mut len = 0;
@@ -79,13 +71,6 @@ pub struct WaveletMatrix {
 }
 
 impl WaveletMatrix {
-    pub(crate) fn remap(&mut self, reader: &Reader) -> Result<()> {
-        for level in &mut self.levels {
-            level.remap(reader)?;
-        }
-        Ok(())
-    }
-
     pub fn new(mut values: Vec<u32>) -> Self {
         let len = values.len();
         let width = 32 - values.iter().copied().max().unwrap_or(0).leading_zeros();
@@ -197,58 +182,12 @@ mod tests {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct BitsImage {
-    words: Span,
-    ranks: Span,
-    len: usize,
-}
-#[derive(Serialize, Deserialize)]
-pub struct MatrixImage {
-    levels: Vec<BitsImage>,
-    zeros: Vec<usize>,
-    len: usize,
-}
 impl RankBits {
     pub fn len(&self) -> usize {
         self.len
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
-    }
-    pub fn save(&self, writer: &mut Writer) -> Result<BitsImage> {
-        Ok(BitsImage {
-            words: self.words.save(writer)?,
-            ranks: self.ranks.save(writer)?,
-            len: self.len,
-        })
-    }
-    pub fn load(reader: &Reader, image: BitsImage) -> Result<Self> {
-        let bits = Self {
-            words: Packed::load(reader, image.words)?,
-            ranks: Packed::load(reader, image.ranks)?,
-            len: image.len,
-        };
-        ensure!(
-            bits.words.len() == bits.len.div_ceil(64)
-                && bits.ranks.len() == bits.words.len() / 8 + 1,
-            "invalid rank lengths"
-        );
-        let mut total = 0;
-        for (i, word) in bits.words.iter().enumerate() {
-            if i % 8 == 0 {
-                ensure!(bits.ranks[i / 8] == total, "invalid rank checkpoint");
-            }
-            total += word.count_ones();
-        }
-        ensure!(total as usize <= bits.len, "invalid bitvector count");
-        if bits.words.len().is_multiple_of(8) {
-            ensure!(
-                bits.ranks[bits.words.len() / 8] == total,
-                "invalid final rank"
-            );
-        }
-        Ok(bits)
     }
 }
 impl WaveletMatrix {
@@ -257,38 +196,5 @@ impl WaveletMatrix {
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
-    }
-    pub fn save(&self, writer: &mut Writer) -> Result<MatrixImage> {
-        Ok(MatrixImage {
-            levels: self
-                .levels
-                .iter()
-                .map(|b| b.save(writer))
-                .collect::<Result<_>>()?,
-            zeros: self.zeros.clone(),
-            len: self.len,
-        })
-    }
-    pub fn load(reader: &Reader, image: MatrixImage) -> Result<Self> {
-        ensure!(
-            image.levels.len() <= 32 && image.levels.len() == image.zeros.len(),
-            "invalid wavelet levels"
-        );
-        let levels = image
-            .levels
-            .into_iter()
-            .map(|b| RankBits::load(reader, b))
-            .collect::<Result<Vec<_>>>()?;
-        for (bits, zeros) in levels.iter().zip(&image.zeros) {
-            ensure!(
-                bits.len() == image.len && *zeros == image.len - bits.rank1(image.len),
-                "invalid wavelet partition"
-            );
-        }
-        Ok(Self {
-            levels,
-            zeros: image.zeros,
-            len: image.len,
-        })
     }
 }

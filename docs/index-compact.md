@@ -3,7 +3,8 @@
 The compact index changes the representation rather than dropping search
 features. It preserves NFC/full case folding, original-name boundary unions,
 exact/prefix/boundary/substring rank, bounded fuzzy candidates, native names,
-64-bit identities, metadata filters, the WAL, and two recovery generations.
+64-bit identities, metadata filters and the WAL. Formats 5–6 (December 2026, below)
+keeps one recovery generation; corruption falls back to a reconcile walk.
 
 ## Search unique names, not every character position
 
@@ -100,14 +101,188 @@ varints. Every run, addition, count, and list boundary is checked on load.
 The size-first policy has no 10 ms search gate. Measurements below describe the
 latency cost; correctness, ranking, native bytes and recovery remain mandatory.
 
+## Formats 5–6: derive, don't store (December 2026)
+
+Format 5 (`FXSEG005`) asks of every persisted structure whether loading could
+rebuild it more cheaply than storing it costs. Most query accelerators fail
+that test. The bounded fuzzy dictionary is the exception: rebuilding it takes
+seconds.
+
+**Derived at load, never written:**
+
+- Gram and boundary signatures. Format 4 recomputed these at load just to
+  validate the stored copy.
+- The wavelet prefix matrix and the RankBits boundary vectors.
+- Name-to-file postings, inverted from the per-entry `names` column.
+- Dictionary offsets and the rank permutation. The normalized dictionary is
+  stored once, lexicographically and front-coded, as a single DEFLATE stream.
+  Load recovers rank order (length, then bytes) with a stable counting sort by
+  length.
+
+**Native names are not stored twice.** Each entry stores its normalized name
+id plus a per-name spelling number (`variants`). Spelling 0 means the native
+bytes equal the normalized text, which covers most names on a typical disk.
+Other spellings live in a small table (`segment/spellings.rs`):
+
+- An ASCII case mask lists uppercase positions as varint deltas.
+- Otherwise the spelling is stored verbatim. Unicode, NFD and Windows `~` cases
+  are rare.
+- Non-UTF-8 names, roots and names that fold to nothing use opaque ids above the
+  dictionary.
+
+The boundary union is recomputed from the spellings in use, so CamelCase
+boundaries erased by folding still rank. Load validates every reference, case
+mask and verbatim spelling against the dictionary.
+
+**Columns:**
+
+- Block offsets are recomputed from widths, not stored.
+- A column whose values track their index stores `value + bias - index`
+  when that packs smaller (format 6). File IDs then carry no payload, and the
+  child order of a canonical walk, a near-identity permutation, costs almost
+  nothing.
+- Metadata is a few kilobytes of JSON, down from about 1 MB of key lists and
+  block tables.
+- Births are milliseconds, not nanoseconds: Unix `as_millis`, Windows
+  `FILETIME / 10_000` (`Identity::birth_from_filetime`). The identity tuple
+  still includes the inode or file id, so ms precision only matters for an
+  inode reused within the same millisecond.
+
+**Canonical walk order.** The ingest walk allocates IDs breadth-first, with
+siblings in native byte order (`ingest/walk.rs`, `LIST_AHEAD` = 256
+directories). A fresh catalog's child order and parent column are therefore
+nearly the identity permutation: children drop from about 11.6 to 0.4 bits
+per entry.
+
+**Disk lifecycle:**
+
+- The writer retains one generation (`RETAINED_GENERATIONS`), not two. A
+  corrupt manifest or segment is recovered by a reconcile walk, which takes a
+  few seconds on a large disk.
+- Builder spool records are varint-coded: about 28 bytes plus the name, down
+  from 66 bytes plus the name.
+- The worker deletes the spool before writing the new segment, so the spool and
+  the new base are never on disk at the same time.
+- The old manifest's segments are deleted as soon as no query maps them.
+
+### Results
+
+Both corpora were measured on Linux in a container. They are not the macOS
+corpus behind the format-4 tables below.
+
+The real corpus is a walk of `/` from the development container: 480,085
+entries, real inodes and ms births. The large corpus replicates that walk 4×
+under one root, with a third of the replicated names altered, for 1,920,340
+entries. Both formats were built from the same records.
+
+The `dump` output (every record, `child`, `find_native`, child ids, every name
+and its postings, 37 fixture queries at four limits, substring recall and fuzzy
+candidates) is byte-identical between the two formats on both corpora.
+
+| Measurement, 1.92M entries | Format 4 | Format 5 |
+|---|---:|---:|
+| One base segment | 56.07 MB (29.2 B/entry) | 31.97 MB (16.6 B/entry) |
+| Steady-state disk (retained generations) | 112.1 MB (2 bases) | 32.0 MB (1 base) |
+| Mixed fixtures p95, 740 queries | 3.24–3.29 ms | 1.12–1.13 ms |
+| Typing prefixes p95, 3,320 queries | 3.57–3.77 ms | 1.02–1.09 ms |
+| Warm query RSS | 57.6–58.9 MB | 47.3–48.8 MB |
+| Validated load, warm cache | 2.05–2.35 s | 1.72–1.82 s |
+| Single-threaded build (lab) | 4.8 s | 5.4 s |
+
+| Measurement, 480k real entries | Format 4 | Format 5 |
+|---|---:|---:|
+| One base segment | 19.02 MB (39.6 B/entry) | 9.89 MB (20.6 B/entry) |
+| Same, old ingest (ns births, unsorted walk) | 20.24 MB (43.4 B/entry) | — |
+| Build spool | 38.9 MB | 20.7 MB |
+| Mixed fixtures p95 | 1.97 ms | 0.74 ms |
+| Warm query RSS | 28.3 MB | 21.2 MB |
+
+Peak disk during a base rebuild:
+
+- Format 4 held two bases, the spool and the new base: about 4 × base + 2 ×
+  names.
+- Format 5 holds one base plus the spool, then one base plus the new base.
+
+On the 1.92M corpus that is roughly 323 MB before and roughly 115 MB after.
+
+The largest remaining parts of the real-corpus segment:
+
+- Bounded fuzzy dictionary: 1.75 MiB. It is capped at 100k keys, so it does
+  not grow with the disk.
+- Normalized names column: 1.0 MiB.
+- Identity order: 0.94 MiB.
+- Dictionary: 0.89 MiB.
+- Sizes: 0.88 MiB.
+- Native keys: 0.85 MiB.
+
+Search queries are faster because candidate scans read plain normalized bytes,
+and native names come from the decoded dictionary. Format 4 instead decoded
+LZ4 pages through an LRU, so `lz4_flex` and the page caches have been removed.
+
+### Format 6: relative columns and a faster load
+
+Format 6 (`FXSEG006`) changes one thing on disk: a column may be packed
+relative to its index with a bias (`columns.rs`, chosen when smaller). The
+rest of format 6 is how loading works:
+
+- **ID lookups search only the gaps.** `slot(id)` uses
+  `Column::position_strict`. A strictly increasing column can only hold `id`
+  within the range its gaps allow, so a gap-free catalog resolves an ID in
+  O(1). This also speeds up path rebuilding during queries.
+- **Validation overlaps search derivation.** These checks read only columns,
+  so they run on their own threads while the search index is derived:
+  - the parent tree (roots, directories, cycles, one parent lookup per record);
+  - the identity order;
+  - the child order.
+
+  The substring signatures and the prefix wavelet need only the dictionary,
+  so they build while the postings and boundaries are derived.
+- **Child order compares integers.** Siblings that are both spelled as their
+  folded text compare by dictionary byte position, not by bytes. The check
+  may run before references are validated, so it resolves spellings with
+  `Spellings::try_spelling`, which fails instead of panicking.
+- **Column load checks blocks, not values.** It checks each block's bounds
+  and decodes values only when the bounds cannot prove they fit.
+- **One redundant check is gone.** Search postings are no longer
+  bounds-checked, because load derives them from the names column.
+
+| Measurement | Format 5 | Format 6 |
+|---|---:|---:|
+| One base segment, 1.92M entries | 31.97 MB | 29.71 MB (15.5 B/entry) |
+| One base segment, 480k real entries | 9.89 MB | 9.25 MB (19.3 B/entry) |
+| Validated load, 1.92M entries | 1.72–1.82 s | 0.67–0.85 s |
+| Mixed fixtures p50 / p95, 1.92M | 0.40 / 1.12 ms | 0.29 / 1.04–1.06 ms |
+| Typing prefixes p50 / p95, 1.92M | 0.37–0.39 / 1.02–1.09 ms | 0.24 / 0.86–0.87 ms |
+| Warm query RSS, 1.92M | 47.3–48.8 MB | 48.9–50.5 MB |
+
+The load figures come from a 4-core container, where the parallel phases
+compete with each other. RSS is about 1.6 MB higher than format 5 because
+structures are now allocated on several threads, into separate allocator
+arenas.
+
+These were measured and rejected:
+
+- **Deriving the fuzzy dictionary at load.** It takes 0.75 s single-threaded
+  for 466k names, about as long as the whole load.
+- **Deriving metadata postings at load.** They would move about 0.7 MiB per
+  480k entries from mapped, evictable pages onto the heap.
+- **A tighter posting codec.** It would save at most about 0.4 MiB.
+
+With semantic search (Phase 3) in mind, the name index is now a small part
+of the budget: about 30 MB on disk and about 50 MB of query RSS for 1.9M
+files. The catalog's stable file IDs are what a future embedding store would
+key on. That store should be a separate sidecar, so the filename index never
+pays for it.
+
+
 ## Construction and recovery
 
 The isolated builder process remains: exiting it releases allocator caches.
-Its version-2 scratch spool has a JSON header followed by binary records. Each
-record has 66 bytes of metadata and the original name bytes. Optional size and
+Its version-4 scratch spool has a JSON header followed by binary records. Each
+record has varint-coded metadata (about 28 bytes) and the original name bytes. Optional size and
 mtime presence is explicit. Names and records remain length-bounded; truncated
-records fail the whole build. The worker also accepts the earlier version-1
-JSON-lines request. This scratch codec does not change WAL serialization.
+records fail the whole build. The worker rejects any other request version.
+This scratch codec does not change WAL serialization.
 
 The worker tracks spool offsets while reading and preserves buffered reads for
 adjacent records. It seeks only when ID sorting changes the input order. For an
@@ -115,12 +290,10 @@ unchanged validated base (including overlays that only append new IDs), record
 enumeration reads known catalog slots directly instead of reconstructing every
 path. Changes to existing IDs or roots retain the ancestor-validation path.
 
-Segment files start with `FXSEG004`, the only layout readers accept; an index
+Segment files start with `FXSEG006`, the only layout readers accept; an index
 written in an earlier layout is rebuilt by a reconcile. Generation filenames
 retain the `.fx2` suffix; the header identifies the segment layout.
-An old manifest plus WAL remains available during conversion under the existing
-two-generation protocol. Once both generations are compact, downgrading requires
-rebuilding with the older application.
+Downgrading requires rebuilding with the older application.
 
 ## Validation and reproduction
 

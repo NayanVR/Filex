@@ -1,21 +1,9 @@
 //! Transposed gram signatures over rank-ordered groups of unique names.
 //! Collisions admit extra candidates; every candidate is verified against text.
-use crate::catalog::storage::{Packed, Reader, Span, Writer};
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use crate::catalog::storage::Packed;
 
 pub struct BlockIndex {
     bits: Packed<u64>,
-    names: usize,
-    group: usize,
-    buckets: usize,
-    starts_only: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct BlockImage {
-    hash_version: u32,
-    bits: Span,
     names: usize,
     group: usize,
     buckets: usize,
@@ -193,101 +181,16 @@ impl BlockIndex {
     pub fn bytes(&self) -> usize {
         self.bits.len() * 8
     }
-    pub fn validate_pair(&self, other: &Self) -> Result<()> {
-        ensure!(
-            self.names == other.names && self.group == other.group,
-            "incompatible block signature groups"
-        );
-        Ok(())
-    }
-    pub fn validate<S: AsRef<str>>(
-        &self,
-        names: impl ExactSizeIterator<Item = S>,
-        is_boundary: impl Fn(usize, usize) -> bool,
-    ) -> Result<()> {
-        ensure!(names.len() == self.names, "signature name count mismatch");
-        let words = self.names.div_ceil(self.group).div_ceil(64);
-        for (id, name) in names.enumerate() {
-            let name = name.as_ref();
-            let block = id / self.group;
-            for width in 1..=3.min(name.len()) {
-                for (position, gram) in name.as_bytes().windows(width).enumerate() {
-                    if self.starts_only
-                        && (!name.is_char_boundary(position) || !is_boundary(id, position))
-                    {
-                        continue;
-                    }
-                    for hash in buckets_for(gram, self.buckets) {
-                        ensure!(
-                            self.bits[hash * words + block / 64] & (1 << (block % 64)) != 0,
-                            "incomplete block signature"
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    pub fn save(&self, writer: &mut Writer) -> Result<BlockImage> {
-        Ok(BlockImage {
-            hash_version: 1,
-            bits: self.bits.save(writer)?,
-            names: self.names,
-            group: self.group,
-            buckets: self.buckets,
-            starts_only: self.starts_only,
-        })
-    }
-    pub fn load(
-        reader: &Reader,
-        image: BlockImage,
-        names: usize,
-        starts_only: bool,
-    ) -> Result<Self> {
-        ensure!(
-            image.hash_version == 1
-                && image.names == names
-                && image.starts_only == starts_only
-                && matches!(image.group, 16 | 32 | 64 | 128)
-                && matches!(image.buckets, 1024 | 2048 | 4096 | 8192),
-            "invalid block signature dimensions"
-        );
-        let bits = Packed::load(reader, image.bits)?;
-        ensure!(
-            bits.len() == names.div_ceil(image.group).div_ceil(64) * image.buckets,
-            "invalid block signatures"
-        );
-        Ok(Self {
-            bits,
-            names,
-            group: image.group,
-            buckets: image.buckets,
-            starts_only,
-        })
-    }
-    pub(crate) fn remap(&mut self, reader: &Reader) -> Result<()> {
-        self.bits.remap(reader)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn signatures_roundtrip_and_missing_grams_are_rejected() {
+    fn boundary_starts_intersect_full_signatures() {
         let names = ["alphaBeta", "東京.txt", "banana", "x-beta"];
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("blocks");
-        let mut writer = Writer::create(&path).unwrap();
-        let index = BlockIndex::build(names.into_iter(), 64, 4096);
-        let image = index.save(&mut writer).unwrap();
-        writer.finish(&image).unwrap();
-        let reader = unsafe { Reader::open(&path) }.unwrap();
-        let loaded =
-            BlockIndex::load(&reader, reader.metadata().unwrap(), names.len(), false).unwrap();
-        loaded.validate(names.into_iter(), |_, _| false).unwrap();
+        let loaded = BlockIndex::build(names.into_iter(), 64, 4096);
         let starts = BlockIndex::build_starts(names.into_iter(), 64, 1024, |_, p| p == 0);
-        starts.validate(names.into_iter(), |_, p| p == 0).unwrap();
         for needle in ["a", "alpha", "東", "banana", "x-", "absent"] {
             let mut found = Vec::new();
             starts.visit_intersection(&loaded, needle.as_bytes(), |id| {
@@ -305,16 +208,6 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
-        let bad = BlockIndex {
-            bits: vec![0; index.bits.len()].into(),
-            ..index
-        };
-        assert!(bad.validate(names.into_iter(), |_, _| false).is_err());
-        assert!(
-            starts
-                .validate_pair(&BlockIndex::build(names.into_iter(), 32, 1024))
-                .is_err()
-        );
     }
     #[test]
     fn candidates_have_no_false_negatives_across_groups_and_unicode() {

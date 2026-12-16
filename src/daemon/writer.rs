@@ -51,6 +51,11 @@ const QUIET_BEFORE_FLUSH: Duration = Duration::from_secs(30);
 const MAX_FLUSH_AGE: Duration = Duration::from_secs(30 * 60);
 /// A flush that would exceed this many deltas merges them all into one.
 const MAX_DELTAS: usize = 4;
+/// Published generations kept on disk. One: a merge used to leave the
+/// previous base beside the new one until the next build, doubling the
+/// index's disk use. An unreadable newest generation is recovered by the
+/// reconcile walk every startup runs anyway, not from an older copy.
+const RETAINED_GENERATIONS: usize = 1;
 /// The base is rewritten once its deltas hold more than 1/`DELTA_RATIO` as
 /// many entries (and at least `FLUSH_RECORDS`).
 const DELTA_RATIO: usize = 8;
@@ -776,7 +781,7 @@ impl Writer {
         let pending = std::mem::take(&mut self.pending_paths);
         deltas.extend(self.normalize(&next_view, pending));
         if let Ok(manifests) = manifest::candidates(&self.directory) {
-            if let Some((_, oldest)) = manifests.iter().take(2).next_back()
+            if let Some((_, oldest)) = manifests.iter().take(RETAINED_GENERATIONS).next_back()
                 && let Err(e) = self.wal.checkpoint(oldest.sequence)
             {
                 self.owner.status.write().unwrap().error =
@@ -890,9 +895,9 @@ fn delta_size(delta: &Segment) -> usize {
     delta.len() + delta.tombstones.as_ref().map_or(0, Vec::len)
 }
 
-/// Delete manifests beyond the newest two, and every segment file that
-/// neither of those references and no live view still maps. Windows refuses
-/// to delete a mapped file; that failure is ignored and retried next time.
+/// Delete every manifest but the newest, and every segment file it doesn't
+/// reference that no live view still maps. Windows refuses to delete a
+/// mapped file; that failure is ignored and retried next time.
 fn retire(
     directory: &Path,
     manifests: &[(PathBuf, Manifest)],
@@ -900,10 +905,10 @@ fn retire(
 ) {
     let keep: std::collections::HashSet<PathBuf> = manifests
         .iter()
-        .take(2)
+        .take(RETAINED_GENERATIONS)
         .flat_map(|(_, m)| m.files().map(|f| directory.join(f)))
         .collect();
-    for (path, _) in manifests.iter().skip(2) {
+    for (path, _) in manifests.iter().skip(RETAINED_GENERATIONS) {
         let _ = std::fs::remove_file(path);
     }
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -1160,7 +1165,7 @@ mod tests {
     }
 
     /// FIL-30: a base is shared by every manifest that adds deltas to it, so
-    /// retention keeps any file the newest two manifests or a live view use.
+    /// retention keeps any file the newest manifest or a live view uses.
     #[test]
     fn retention_keeps_every_referenced_or_mapped_segment() {
         let directory = tempfile::tempdir().unwrap();
@@ -1206,7 +1211,6 @@ mod tests {
         assert_eq!(
             left,
             [
-                "manifest-00000000000000000003.json",
                 "manifest-00000000000000000004.json",
                 "segment-1.fx2",
                 "segment-2.fx2",

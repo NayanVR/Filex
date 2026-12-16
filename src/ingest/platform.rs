@@ -15,13 +15,14 @@ use std::{path::Path, time::UNIX_EPOCH};
 /// (registry hives, page file) still yield a key, and it requests no data
 /// access, so antivirus on-access scanning (Defender) skips it. A read open
 /// here made Defender scan every file a walk touched.
-/// `birth` is the creation time where the filesystem reports one, else 0.
+/// `birth` is the creation time where the filesystem reports one, else 0,
+/// in milliseconds ([`crate::catalog::segment::Identity::birth`]).
 pub fn identity(path: &Path, metadata: &std::fs::Metadata) -> Identity {
     let birth = metadata
         .created()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos() as u64);
+        .map_or(0, |d| d.as_millis() as u64);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -54,8 +55,10 @@ pub fn identity(path: &Path, metadata: &std::fs::Metadata) -> Identity {
                 return Identity {
                     device: info.dwVolumeSerialNumber as u64,
                     key: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-                    birth: ((info.ftCreationTime.dwHighDateTime as u64) << 32)
-                        | info.ftCreationTime.dwLowDateTime as u64,
+                    birth: crate::catalog::segment::Identity::birth_from_filetime(
+                        ((info.ftCreationTime.dwHighDateTime as u64) << 32)
+                            | info.ftCreationTime.dwLowDateTime as u64,
+                    ),
                 };
             }
         }

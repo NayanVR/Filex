@@ -2,6 +2,7 @@
 //! that rejects a corrupt or inconsistent image before it is served.
 
 use super::*;
+use crate::search::literal::Dictionary;
 
 #[derive(Serialize, Deserialize)]
 struct Image {
@@ -16,13 +17,13 @@ struct Image {
     parents: ColumnImage,
     root_ids: ColumnImage,
     names: ColumnImage,
-    flags: Span,
+    variants: ColumnImage,
+    spellings: SpellingsImage,
+    flags: ColumnImage,
     keys: ColumnImage,
     births: ColumnImage,
     sizes: ColumnImage,
     mtimes: ColumnImage,
-    raw: PoolImage,
-    raw_offsets: ColumnImage,
     children: ColumnImage,
     meta_keys: Vec<String>,
     meta_postings: PostingsImage,
@@ -49,13 +50,13 @@ impl Segment {
             parents: self.parents.save(&mut w)?,
             root_ids: self.root_ids.save(&mut w)?,
             names: self.names.save(&mut w)?,
+            variants: self.variants.save(&mut w)?,
+            spellings: self.spellings.save(&mut w)?,
             flags: self.flags.save(&mut w)?,
             keys: self.keys.save(&mut w)?,
             births: self.births.save(&mut w)?,
             sizes: self.sizes.save(&mut w)?,
             mtimes: self.mtimes.save(&mut w)?,
-            raw: self.raw.save(&mut w)?,
-            raw_offsets: self.raw_offsets.save(&mut w)?,
             children: self.children.save(&mut w)?,
             meta_keys: self.meta_keys.clone(),
             meta_postings: self.meta_postings.save(&mut w)?,
@@ -72,26 +73,90 @@ impl Segment {
             image.normalization == crate::catalog::normalize::VERSION,
             "normalization mismatch"
         );
+        let names = Column::load(&reader, image.names)?;
+        let variants = Column::load(&reader, image.variants)?;
+        let spellings = Spellings::load(&reader, image.spellings)?;
+        let ids = Column::load(&reader, image.ids)?;
+        let parents = Column::load(&reader, image.parents)?;
+        let root_ids = Column::load(&reader, image.root_ids)?;
+        let devices = Column::load(&reader, image.devices)?;
+        let native_order = Column::load(&reader, image.native_order)?;
+        let keys = Column::load(&reader, image.keys)?;
+        let births = Column::load(&reader, image.births)?;
+        let flags = Column::load(&reader, image.flags)?;
+        let children = Column::load(&reader, image.children)?;
+        let delta = image.tombstones.is_some();
+        // Deriving the search index and checking the catalog tree and
+        // identity order share nothing, so they overlap.
+        let search = std::thread::scope(|scope| {
+            let tree = scope.spawn(|| {
+                check_tree(Tree {
+                    ids: &ids,
+                    parents: &parents,
+                    root_ids: &root_ids,
+                    flags: &flags,
+                    roots: &image.roots,
+                    delta,
+                })
+            });
+            let native = scope
+                .spawn(|| check_native_order(&native_order, &root_ids, &devices, &keys, &births));
+            let search = (|| {
+                let dictionary = LiteralIndex::load_dictionary(&reader, &image.search)?;
+                let fuzzy = LiteralIndex::load_fuzzy(&reader, image.search)?;
+                LiteralIndex::from_parts(
+                    dictionary,
+                    |dictionary| {
+                        // Child order reads only names; it overlaps the rest
+                        // of the derivation.
+                        std::thread::scope(|inner| {
+                            let children = inner.spawn(|| {
+                                check_child_order(ChildOrder {
+                                    children: &children,
+                                    parents: &parents,
+                                    names: &names,
+                                    variants: &variants,
+                                    spellings: &spellings,
+                                    dictionary,
+                                })
+                            });
+                            let derived = derive_search(dictionary, &names, &variants, &spellings);
+                            children
+                                .join()
+                                .map_err(|_| anyhow::anyhow!("segment validation panicked"))??;
+                            derived
+                        })
+                    },
+                    fuzzy,
+                )
+            })();
+            for check in [tree, native] {
+                check
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("segment validation panicked"))??;
+            }
+            search
+        })?;
         let mut segment = Self {
             root_counts: BTreeMap::new(),
             root_files: image.root_files,
-            devices: Column::load(&reader, image.devices)?,
-            native_order: Column::load(&reader, image.native_order)?,
-            search: LiteralIndex::load(&reader, image.search)?,
+            devices,
+            native_order,
+            search,
             roots: image.roots,
             sequence: image.sequence,
-            ids: Column::load(&reader, image.ids)?,
-            parents: Column::load(&reader, image.parents)?,
-            root_ids: Column::load(&reader, image.root_ids)?,
-            names: Column::load(&reader, image.names)?,
-            flags: Packed::load(&reader, image.flags)?,
-            keys: Column::load(&reader, image.keys)?,
-            births: Column::load(&reader, image.births)?,
+            ids,
+            parents,
+            root_ids,
+            names,
+            variants,
+            spellings,
+            flags,
+            keys,
+            births,
             sizes: Column::load(&reader, image.sizes)?,
             mtimes: Column::load(&reader, image.mtimes)?,
-            raw: BytePool::load(&reader, image.raw)?,
-            raw_offsets: Column::load(&reader, image.raw_offsets)?,
-            children: Column::load(&reader, image.children)?,
+            children,
             meta_keys: image.meta_keys,
             meta_postings: Postings::load(&reader, image.meta_postings)?,
             tombstones: image.tombstones,
@@ -101,18 +166,50 @@ impl Segment {
                 *segment.root_counts.entry(root).or_insert(0) += 1;
             }
         }
-        segment.validate()?;
+        // The tree, child and identity orders were checked above.
+        segment.validate_with_search()?;
         // Validation touches every column. Fresh mappings let query-only
         // processes keep cold metadata pages out of their resident working set.
         segment.remap(&reader.fresh_mapping()?)?;
         // Decoded validation text must not survive as allocator cache in the
         // long-lived query process after the bounded caches have been reset.
         crate::catalog::storage::release_builder_memory();
-
         Ok(segment)
     }
 
+    /// Every structural check. `open` runs the tree and identity-order
+    /// checks earlier, overlapped with deriving the search index.
+    #[cfg(test)]
     fn validate(&self) -> Result<()> {
+        self.validate_with_search()?;
+        check_tree(Tree {
+            ids: &self.ids,
+            parents: &self.parents,
+            root_ids: &self.root_ids,
+            flags: &self.flags,
+            roots: &self.roots,
+            delta: self.tombstones.is_some(),
+        })?;
+        check_child_order(ChildOrder {
+            children: &self.children,
+            parents: &self.parents,
+            names: &self.names,
+            variants: &self.variants,
+            spellings: &self.spellings,
+            dictionary: &self.search.dictionary(),
+        })?;
+        check_native_order(
+            &self.native_order,
+            &self.root_ids,
+            &self.devices,
+            &self.keys,
+            &self.births,
+        )
+    }
+
+    /// Checks that need the assembled segment: column lengths, ID order,
+    /// name and ordinal references, roots and metadata postings.
+    fn validate_with_search(&self) -> Result<()> {
         let n = self.len();
         ensure!(
             [
@@ -121,6 +218,7 @@ impl Segment {
                 self.parents.len(),
                 self.root_ids.len(),
                 self.names.len(),
+                self.variants.len(),
                 self.flags.len(),
                 self.keys.len(),
                 self.births.len(),
@@ -136,16 +234,16 @@ impl Segment {
             self.ids.pairs().all(|w| w[0] < w[1]) && self.ids.first() != Some(0),
             "invalid file IDs"
         );
-        ensure!(
-            self.raw_offsets.first() == Some(0)
-                && self.raw_offsets.last() == Some(self.raw.len() as u32)
-                && self.raw_offsets.pairs().all(|w| w[0] <= w[1]),
-            "invalid raw names"
-        );
+        let searchable = self.search.name_count() as u32;
         ensure!(
             self.names
                 .iter()
-                .all(|n| (n as usize) + 1 < self.raw_offsets.len())
+                .zip(self.variants.iter())
+                .all(|(name, k)| if k == 0 {
+                    name < searchable
+                } else {
+                    k <= self.spellings.count(name)
+                })
                 && self
                     .children
                     .iter()
@@ -159,6 +257,14 @@ impl Segment {
                 .is_none_or(|t| t.first() != Some(&0) && t.windows(2).all(|w| w[0] < w[1])),
             "invalid tombstones"
         );
+        // The independent whole-catalog passes run on their own threads:
+        // together they are most of a large segment's load time.
+        self.validate_references()
+    }
+
+    /// Roots, parent links, metadata and search ordinals, and root lookup.
+    fn validate_references(&self) -> Result<()> {
+        let n = self.len();
         let mut root_ids = std::collections::HashSet::new();
         ensure!(
             self.roots
@@ -166,25 +272,6 @@ impl Segment {
                 .all(|root| root.id != 0 && root_ids.insert(root.id)),
             "duplicate or zero root ID"
         );
-        for slot in 0..n {
-            ensure!(
-                self.roots.iter().any(|r| r.id == self.root_ids.get(slot)),
-                "unknown root"
-            );
-            let parent = self.parents.get(slot);
-            ensure!(
-                parent != 0 || self.flags[slot] & Record::DIRECTORY != 0,
-                "root record is not a directory"
-            );
-            ensure!(
-                parent == 0
-                    || self.tombstones.is_some()
-                    || self
-                        .slot(parent)
-                        .is_some_and(|p| self.flags[p] & Record::DIRECTORY != 0),
-                "missing parent"
-            );
-        }
         ensure!(
             self.meta_keys.len() == self.meta_postings.len()
                 && self.meta_keys.windows(2).all(|w| w[0] < w[1]),
@@ -196,12 +283,7 @@ impl Segment {
                 "invalid metadata ordinal"
             );
         }
-        for i in 0..self.search.name_count() {
-            ensure!(
-                self.search.files(i as u32).all(|v| (v as usize) < n),
-                "invalid search ordinal"
-            );
-        }
+        // Search postings need no check: `open` derives them from `names`.
         ensure!(
             self.root_files
                 .iter()
@@ -219,33 +301,6 @@ impl Segment {
                     .all(|&(root, _)| root_files.insert(root)),
             "incomplete or duplicate root lookup"
         );
-        let mut color = vec![0u8; n];
-        for start in 0..n {
-            let mut chain = Vec::new();
-            let mut at = start;
-            while color[at] == 0 {
-                color[at] = 1;
-                chain.push(at);
-                if self.parents.get(at) == 0 {
-                    break;
-                }
-                // A delta's chain may continue in an older level.
-                let Some(parent) = self.slot(self.parents.get(at)) else {
-                    ensure!(self.tombstones.is_some(), "missing parent");
-                    break;
-                };
-                ensure!(
-                    self.root_ids.get(parent) == self.root_ids.get(at),
-                    "parent crosses roots"
-                );
-                at = parent;
-                ensure!(color[at] != 1, "parent cycle");
-            }
-            for i in chain {
-                color[i] = 2;
-            }
-        }
-        self.validate_ordered_indexes()?;
         Ok(())
     }
 
@@ -254,6 +309,7 @@ impl Segment {
         self.parents.remap(reader)?;
         self.root_ids.remap(reader)?;
         self.names.remap(reader)?;
+        self.variants.remap(reader)?;
         self.devices.remap(reader)?;
         self.native_order.remap(reader)?;
         self.flags.remap(reader)?;
@@ -261,58 +317,284 @@ impl Segment {
         self.births.remap(reader)?;
         self.sizes.remap(reader)?;
         self.mtimes.remap(reader)?;
-        self.raw.remap(reader)?;
-        self.raw_offsets.remap(reader)?;
         self.children.remap(reader)?;
         self.meta_postings.remap(reader)?;
         self.search.remap(reader)?;
         Ok(())
     }
+}
 
-    fn validate_ordered_indexes(&self) -> Result<()> {
-        // Child order jumps between dictionary pages. Decode once for this
-        // startup-only pass, then release the temporary text before remapping.
-        // Queries continue to use the bounded page cache.
-        let raw = self.raw.validation_text()?;
-        let name = |slot: usize| {
-            let id = self.names.get(slot) as usize;
-            &raw[self.raw_offsets.get(id) as usize..self.raw_offsets.get(id + 1) as usize]
-        };
-        // Bounds alone are insufficient: duplicate or unsorted ordinals make
-        // binary child/native lookups silently miss valid records.
-        let mut seen = vec![false; self.len()];
-        for (name, ordinals) in [("child", &self.children), ("native", &self.native_order)] {
-            seen.fill(false);
-            for ordinal in ordinals.iter() {
-                ensure!(
-                    !std::mem::replace(&mut seen[ordinal as usize], true),
-                    "duplicate {name} ordinal"
-                );
+/// The columns `check_tree` reads, before a segment is assembled.
+struct Tree<'a> {
+    ids: &'a Column<u64>,
+    parents: &'a Column<u64>,
+    root_ids: &'a Column<u32>,
+    flags: &'a Column<u32>,
+    roots: &'a [super::Root],
+    delta: bool,
+}
+
+/// Every record belongs to a known root and its parent chain reaches a
+/// root directory (or, in a delta, an older level) through directories,
+/// without a cycle or crossing roots. Each record is visited once, so each
+/// parent link is resolved once. Parent IDs resolve to slots through `ids`,
+/// which the caller checks are increasing: a lookup in an unsorted column
+/// can only miss, which fails here as well.
+fn check_tree(tree: Tree<'_>) -> Result<()> {
+    let Tree {
+        ids,
+        parents,
+        root_ids,
+        flags,
+        roots,
+        delta,
+    } = tree;
+    let n = ids.len();
+    ensure!(
+        parents.len() == n && root_ids.len() == n && flags.len() == n,
+        "catalog column mismatch"
+    );
+    let directory = |slot: usize| flags.get(slot) as u8 & Record::DIRECTORY != 0;
+    let mut chain = Vec::new();
+    let mut color = vec![0u8; n];
+    for start in 0..n {
+        chain.clear();
+        let mut at = start;
+        while color[at] == 0 {
+            color[at] = 1;
+            chain.push(at);
+            let root = root_ids.get(at);
+            ensure!(roots.iter().any(|r| r.id == root), "unknown root");
+            if parents.get(at) == 0 {
+                ensure!(directory(at), "root record is not a directory");
+                break;
             }
+            // A delta's chain may continue in an older level.
+            let Some(parent) = ids.position_strict(parents.get(at)) else {
+                ensure!(delta, "missing parent");
+                break;
+            };
+            ensure!(directory(parent), "missing parent");
+            ensure!(root_ids.get(parent) == root, "parent crosses roots");
+            at = parent;
+            ensure!(color[at] != 1, "parent cycle");
+        }
+        for &i in &chain {
+            color[i] = 2;
+        }
+    }
+    Ok(())
+}
+
+/// Bounds alone are insufficient: duplicate or unsorted ordinals make
+/// binary child/native lookups silently miss valid records.
+fn check_permutation(what: &str, ordinals: &Column<u32>) -> Result<()> {
+    let mut seen = vec![false; ordinals.len()];
+    for ordinal in ordinals.iter() {
+        ensure!(
+            (ordinal as usize) < seen.len()
+                && !std::mem::replace(&mut seen[ordinal as usize], true),
+            "duplicate {what} ordinal"
+        );
+    }
+    Ok(())
+}
+
+/// The columns `check_child_order` reads, before a segment is assembled.
+struct ChildOrder<'a> {
+    children: &'a Column<u32>,
+    parents: &'a Column<u64>,
+    names: &'a Column<u32>,
+    variants: &'a Column<u32>,
+    spellings: &'a Spellings,
+    dictionary: &'a Dictionary,
+}
+
+/// The child lookup is a permutation sorted by (parent, native name).
+/// Names only need comparing between siblings, and two names spelled as
+/// their folded text compare by dictionary byte order. It may run before
+/// the name references are validated, so unresolvable names fail here
+/// rather than panic.
+fn check_child_order(order: ChildOrder<'_>) -> Result<()> {
+    let ChildOrder {
+        children,
+        parents,
+        names,
+        variants,
+        spellings,
+        dictionary,
+    } = order;
+    let n = parents.len();
+    ensure!(
+        [children.len(), names.len(), variants.len()]
+            .iter()
+            .all(|&len| len == n),
+        "catalog column mismatch"
+    );
+    check_permutation("child", children)?;
+    let count = dictionary.len();
+    let mut lexical = vec![0u32; count];
+    for (position, &id) in dictionary.sorted.iter().enumerate() {
+        lexical[id as usize] = position as u32;
+    }
+    let raw = |slot: usize| -> Result<std::borrow::Cow<'_, [u8]>> {
+        let (name, k) = (names.get(slot), variants.get(slot));
+        let folded = ((name as usize) < count).then(|| dictionary.name(name).as_bytes());
+        let spelled = if k == 0 {
+            folded.map(std::borrow::Cow::Borrowed)
+        } else {
+            spellings.try_spelling(name, k, folded)
+        };
+        spelled.ok_or_else(|| anyhow::anyhow!("invalid catalog references"))
+    };
+    for pair in children.pairs() {
+        let (left, right) = (pair[0] as usize, pair[1] as usize);
+        let ordered = match parents.get(left).cmp(&parents.get(right)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => {
+                let (a, b) = (names.get(left) as usize, names.get(right) as usize);
+                if variants.get(left) == 0 && variants.get(right) == 0 && a < count && b < count {
+                    lexical[a] <= lexical[b]
+                } else {
+                    raw(left)? <= raw(right)?
+                }
+            }
+        };
+        ensure!(ordered, "unsorted child lookup");
+    }
+    Ok(())
+}
+
+/// The identity lookup is a permutation sorted by (root, device, key, birth).
+fn check_native_order(
+    native_order: &Column<u32>,
+    root_ids: &Column<u32>,
+    devices: &Column<u64>,
+    keys: &Column<u64>,
+    births: &Column<u64>,
+) -> Result<()> {
+    let n = native_order.len();
+    ensure!(
+        [root_ids.len(), devices.len(), keys.len(), births.len()]
+            .iter()
+            .all(|&len| len == n),
+        "catalog column mismatch"
+    );
+    check_permutation("native", native_order)?;
+    let native_key = |slot: usize| {
+        (
+            root_ids.get(slot),
+            devices.get(slot),
+            keys.get(slot),
+            births.get(slot),
+        )
+    };
+    ensure!(
+        native_order
+            .pairs()
+            .all(|pair| native_key(pair[0] as usize) <= native_key(pair[1] as usize)),
+        "unsorted native lookup"
+    );
+    Ok(())
+}
+
+/// Name postings and boundary positions, derived from the catalog's name
+/// column and the stored spellings rather than read from disk. Every
+/// reference is validated here, before the index is assembled.
+fn derive_search(
+    dictionary: &Dictionary,
+    names: &Column<u32>,
+    variants: &Column<u32>,
+    spellings: &Spellings,
+) -> Result<(Postings, Vec<u32>)> {
+    let count = dictionary.len();
+    ensure!(names.len() == variants.len(), "catalog column mismatch");
+    // Postings: a counting sort by name keeps each list in slot order.
+    let mut starts = vec![0u32; count + 1];
+    let mut identity = vec![false; count];
+    for (name, k) in names.iter().zip(variants.iter()) {
+        if (name as usize) < count {
+            starts[name as usize + 1] += 1;
+            identity[name as usize] |= k == 0;
         }
         ensure!(
-            self.children.pairs().all(|pair| {
-                let (left, right) = (pair[0] as usize, pair[1] as usize);
-                (self.parents.get(left), name(left)) <= (self.parents.get(right), name(right))
-            }),
-            "unsorted child lookup"
+            if k == 0 {
+                (name as usize) < count
+            } else {
+                k <= spellings.count(name)
+            },
+            "invalid catalog references"
         );
-        let native_key = |slot: usize| {
-            (
-                self.root_ids.get(slot),
-                self.devices.get(slot),
-                self.keys.get(slot),
-                self.births.get(slot),
-            )
-        };
-        ensure!(
-            self.native_order
-                .pairs()
-                .all(|pair| { native_key(pair[0] as usize) <= native_key(pair[1] as usize) }),
-            "unsorted native lookup"
-        );
-        Ok(())
     }
+    for i in 1..starts.len() {
+        starts[i] += starts[i - 1];
+    }
+    // The postings inversion and the boundary union are independent.
+    let (postings, boundaries) = std::thread::scope(|scope| {
+        let postings = scope.spawn(|| {
+            let mut flat = vec![0u32; starts[count] as usize];
+            let mut next = starts.clone();
+            for (slot, name) in names.iter().enumerate() {
+                if (name as usize) < count {
+                    flat[next[name as usize] as usize] = slot as u32;
+                    next[name as usize] += 1;
+                }
+            }
+            drop(next);
+            Postings::build(
+                starts
+                    .windows(2)
+                    .map(|w| &flat[w[0] as usize..w[1] as usize]),
+            )
+        });
+        let boundaries = spelled_boundaries(dictionary, spellings, &identity);
+        let postings = postings
+            .join()
+            .map_err(|_| anyhow::anyhow!("postings derivation panicked"))?;
+        anyhow::Ok((postings?, boundaries?))
+    })?;
+    for &name in spellings.names() {
+        if name as usize >= count {
+            spellings.validate(name, None)?;
+        }
+    }
+    Ok((postings, boundaries))
+}
+
+/// Boundary positions in dictionary text: for each name, the union over
+/// the folded text (if some entry uses it verbatim) and every stored
+/// spelling, each checked against the folded text first.
+fn spelled_boundaries(
+    dictionary: &Dictionary,
+    spellings: &Spellings,
+    identity: &[bool],
+) -> Result<Vec<u32>> {
+    let mut boundaries = Vec::new();
+    let mut local = Vec::new();
+    for name in 0..dictionary.len() as u32 {
+        let folded = dictionary.name(name);
+        spellings.validate(name, Some(folded))?;
+        local.clear();
+        if identity[name as usize] {
+            crate::search::literal::folded_boundaries(folded, &mut local);
+        }
+        for k in 1..=spellings.count(name) {
+            let raw = spellings.spelling(name, k, Some(folded.as_bytes()));
+            // Validation guarantees spellings of searchable names are UTF-8.
+            let raw = std::str::from_utf8(&raw)?;
+            crate::search::literal::folded_boundaries(raw, &mut local);
+        }
+        local.sort_unstable();
+        let offset = dictionary.offsets[name as usize] as usize;
+        boundaries.extend(
+            local
+                .iter()
+                .filter(|&&p| p < folded.len())
+                .map(|&p| (offset + p) as u32),
+        );
+    }
+    Ok(boundaries)
 }
 
 #[cfg(test)]
@@ -390,12 +672,51 @@ mod tests {
     }
 
     #[test]
-    fn rejects_inconsistent_raw_name_offsets() {
+    fn rejects_spelling_references_that_do_not_exist() {
+        // Variant 3 of a name with no stored spellings.
         let mut segment = fixture();
-        let mut offsets: Vec<u32> = segment.raw_offsets.iter().collect();
-        offsets[0] = 1;
-        segment.raw_offsets = offsets.into();
-        assert_rejects(&segment, "invalid raw names");
+        let mut variants: Vec<u32> = segment.variants.iter().collect();
+        variants[2] = 3;
+        segment.variants = variants.into();
+        assert_rejects(&segment, "invalid catalog references");
+        // A searchable spelling (variant 0) of a name past the dictionary.
+        let mut segment = fixture();
+        let mut names: Vec<u32> = segment.names.iter().collect();
+        names[2] = segment.search.name_count() as u32 + 7;
+        segment.names = names.into();
+        let mut variants: Vec<u32> = segment.variants.iter().collect();
+        variants[2] = 0;
+        segment.variants = variants.into();
+        assert_rejects(&segment, "invalid catalog references");
+    }
+
+    /// `open` checks child order on another thread before the name
+    /// references are validated; a bad reference between siblings (the two
+    /// roots) must fail cleanly there, not panic.
+    #[test]
+    fn open_rejects_bad_sibling_spellings_without_panicking() {
+        for (variant, name_past_dictionary) in [(3, false), (0, true), (1, true)] {
+            let mut segment = fixture();
+            for slot in [0, 4] {
+                assert_eq!(segment.parents.get(slot), 0, "slots 0 and 4 are the roots");
+            }
+            let mut variants: Vec<u32> = segment.variants.iter().collect();
+            variants[0] = variant;
+            segment.variants = variants.into();
+            if name_past_dictionary {
+                let mut names: Vec<u32> = segment.names.iter().collect();
+                names[0] = segment.search.name_count() as u32 + 7;
+                segment.names = names.into();
+            }
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("segment.fx2");
+            segment.save(&path).unwrap();
+            let error = format!("{:#}", unsafe { Segment::open(&path) }.err().unwrap());
+            assert!(
+                error.contains("invalid catalog references"),
+                "variant {variant}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -442,8 +763,8 @@ mod tests {
     #[test]
     fn rejects_root_record_that_is_not_a_directory() {
         let mut segment = fixture();
-        let mut flags: Vec<u8> = segment.flags.to_vec();
-        flags[4] &= !Record::DIRECTORY;
+        let mut flags: Vec<u32> = segment.flags.iter().collect();
+        flags[4] &= !u32::from(Record::DIRECTORY);
         segment.flags = flags.into();
         assert_rejects(&segment, "root record is not a directory");
     }
