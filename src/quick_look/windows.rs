@@ -185,22 +185,26 @@ impl Inner {
         }
         let this = this.clone();
         let app = this.app.clone();
+        // Drains until idle and only then clears `scheduled`: opening the
+        // window awaits, and a request arriving meanwhile must queue behind
+        // it rather than open a second window.
         app.spawn(async move |cx| {
-            this.scheduled.set(false);
-            match this.pending.take() {
-                Some(Request::Show(paths, selected)) => this.apply_show(paths, selected, cx),
-                Some(Request::Close) => this.apply_close(cx),
-                Some(Request::Destroy) => this.apply_destroy(cx),
-                None => {}
+            while let Some(request) = this.pending.take() {
+                match request {
+                    Request::Show(paths, selected) => this.apply_show(paths, selected, cx).await,
+                    Request::Close => this.apply_close(cx),
+                    Request::Destroy => this.apply_destroy(cx),
+                }
             }
+            this.scheduled.set(false);
         })
         .detach();
     }
 
-    fn apply_show(self: &Rc<Self>, paths: Vec<PathBuf>, selected: usize, cx: &mut AsyncApp) {
+    async fn apply_show(self: &Rc<Self>, paths: Vec<PathBuf>, selected: usize, cx: &mut AsyncApp) {
         let fresh = self.opened.borrow().is_none();
         if fresh {
-            match self.open_window(cx) {
+            match self.open_window(cx).await {
                 Ok(opened) => {
                     adopt(opened.hwnd, self.owner);
                     self.surface.parent.set(opened.hwnd);
@@ -260,49 +264,53 @@ impl Inner {
         }
     }
 
-    fn open_window(self: &Rc<Self>, cx: &mut AsyncApp) -> anyhow::Result<Opened> {
+    /// Opens the hidden preview window; GPUI creates windows on a task,
+    /// so this resolves once the window (and its HWND) exists.
+    async fn open_window(self: &Rc<Self>, cx: &mut AsyncApp) -> anyhow::Result<Opened> {
         let weak = Rc::downgrade(self);
         let surface: Rc<dyn NativeSurface> = self.surface.clone();
-        let handle = cx.update(|cx| {
-            let bounds = Bounds::centered(self.display, size(px(960.), px(720.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(420.), px(300.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Filex Preview".into()),
+        let handle = cx
+            .update(|cx| {
+                let bounds = Bounds::centered(self.display, size(px(960.), px(720.)), cx);
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_min_size: Some(size(px(420.), px(300.))),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Filex Preview".into()),
+                            ..Default::default()
+                        }),
+                        // Shown once it is owned by the Filex window, so it
+                        // never flashes a taskbar button.
+                        show: false,
+                        focus: true,
+                        // Cleared to transparent, so the handler's region shows.
+                        window_background: WindowBackgroundAppearance::Transparent,
+                        app_id: Some("dev.filex.app".into()),
                         ..Default::default()
-                    }),
-                    // Shown once it is owned by the Filex window, so it
-                    // never flashes a taskbar button.
-                    show: false,
-                    focus: true,
-                    // Cleared to transparent, so the handler's region shows.
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("dev.filex.app".into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let view = cx.new(|cx| PreviewWindow::new(Some(surface), cx));
-                    let events = weak.clone();
-                    cx.subscribe(&view, move |_, event: &ViewerEvent, _| {
-                        if let Some(inner) = events.upgrade() {
-                            inner.viewer_event(event);
-                        }
-                    })
-                    .detach();
-                    let closing = weak.clone();
-                    window.on_window_should_close(cx, move |_, _| {
-                        // The close box hides; the window is reused.
-                        if let Some(inner) = closing.upgrade() {
-                            Inner::enqueue(&inner, Request::Close);
-                        }
-                        false
-                    });
-                    view
-                },
-            )
-        })?;
+                    },
+                    |window, cx| {
+                        let view = cx.new(|cx| PreviewWindow::new(Some(surface), cx));
+                        let events = weak.clone();
+                        cx.subscribe(&view, move |_, event: &ViewerEvent, _| {
+                            if let Some(inner) = events.upgrade() {
+                                inner.viewer_event(event);
+                            }
+                        })
+                        .detach();
+                        let closing = weak.clone();
+                        window.on_window_should_close(cx, move |_, _| {
+                            // The close box hides; the window is reused.
+                            if let Some(inner) = closing.upgrade() {
+                                Inner::enqueue(&inner, Request::Close);
+                            }
+                            false
+                        });
+                        view
+                    },
+                )
+            })
+            .await?;
         let hwnd = handle.update(cx, |_, window, _| hwnd_of(window))??;
         Ok(Opened { handle, hwnd })
     }

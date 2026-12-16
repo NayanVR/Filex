@@ -227,6 +227,9 @@ windows = { version = "0.62", features = [
   "Win32_NetworkManagement_WNet",
   # Settings: the MSI's crash-report choice (HKLM\Software\Filex).
   "Win32_System_Registry",
+  # Share sheet: `StorageFile` (gpui-ce used to enable these for us).
+  "Storage",
+  "Storage_Streams",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
