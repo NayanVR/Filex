@@ -269,9 +269,10 @@ impl Inner {
     async fn open_window(self: &Rc<Self>, cx: &mut AsyncApp) -> anyhow::Result<Opened> {
         let weak = Rc::downgrade(self);
         let surface: Rc<dyn NativeSurface> = self.surface.clone();
+        let display = self.display;
         let handle = cx
-            .update(|cx| {
-                let bounds = Bounds::centered(self.display, size(px(960.), px(720.)), cx);
+            .update(move |cx| {
+                let bounds = Bounds::centered(display, size(px(960.), px(720.)), cx);
                 cx.open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -289,7 +290,7 @@ impl Inner {
                         app_id: Some("dev.filex.app".into()),
                         ..Default::default()
                     },
-                    |window, cx| {
+                    move |window, cx| {
                         let view = cx.new(|cx| PreviewWindow::new(Some(surface), cx));
                         let events = weak.clone();
                         cx.subscribe(&view, move |_, event: &ViewerEvent, _| {
