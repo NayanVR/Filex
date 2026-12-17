@@ -10,11 +10,11 @@ A native, cross-platform (Windows/macOS/Linux) file explorer replacement built i
 
 ## Tech stack & hard constraints
 - **Language:** Rust stable (pinned in `rust-toolchain.toml`; nightly breaks gpui's `pathfinder_simd`), edition 2024.
-- **UI framework:** GPUI via **gpui-ce** (github.com/gpui-ce/gpui-ce), the community fork of Zed's GPUI, package-renamed to `gpui` in Cargo.toml so code still says `use gpui::…`. Pre-1.0, and it diverges from Zed's upstream (e.g. `palette`-backed colours, `window.focus(&h, cx)`, `gpui_platform::application()`), so always check the version pinned in Cargo.toml before assuming an API shape. Keep the exact `=` pins: crates.io also carries stale gpui-ce 0.3.x releases.
+- **UI framework:** Zed's GPUI (`gpui` + `gpui_platform` from crates.io, github.com/zed-industries/gpui, docs at gpui.rs). Pre-1.0, so keep the exact `=` pins, bump both crates together, and check the pinned version before assuming an API shape. Moved off the gpui-ce community fork in Dec 2026; upstream has no in-window backdrop blur, so `ui::glass` is an unblurred tint. Needs a recent stable Rust (1.100+).
 - **Target platforms:** Windows, macOS, Linux — every feature must be designed with all three in mind, even if implemented one at a time. Never write Windows-only (or Mac-only) code without a clear `#[cfg(target_os = ...)]` boundary and a plan for the other platforms.
 - **No webview, no Electron-style architecture, no JS.** Everything renders through GPUI's native GPU pipeline.
 - Reference implementation for patterns/components: GPUI Component (github.com/longbridge/gpui-component) — check it before hand-rolling a widget GPUI doesn't ship with, especially virtualized lists/tables. It targets Zed's GPUI, so borrow patterns from it, not exact API calls.
-- When GPUI docs are insufficient (they usually are), the fallback is reading gpui-ce's source (github.com/gpui-ce/gpui-ce, `crates/gpui`, or the pinned copy under `~/.cargo/registry`) — check it before guessing at an API. Zed's own source is only useful for history and patterns now.
+- When GPUI docs are insufficient (they usually are), the fallback is reading GPUI's source (github.com/zed-industries/gpui, or the pinned copy under `~/.cargo/registry`) — check it before guessing at an API.
 
 ## Architecture (orient here first)
 One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `lib.rs` exposes GUI-free logic for tests/benches; UI-only modules hang off `main.rs`.
@@ -81,7 +81,7 @@ One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `
 - After rebuilding `filex-indexd` in release, restart any running daemon. It spawns segment workers from the on-disk binary, and a format mismatch makes compaction livelock silently at high CPU.
 - This is a solo/small-team project built incrementally across sessions — don't assume prior context beyond what's in this file and the current conversation. If something about scope or architecture seems ambiguous, ask rather than guessing and building the wrong thing.
 - Push back if a request seems to skip ahead of the current phase (see "Current phase" above) or underestimates complexity — the goal is a realistic, shippable project, not scope creep.
-- When in doubt about GPUI API shape, don't hallucinate a plausible-looking API — check gpui-ce's source (or GPUI Component for patterns) first, or flag that it needs verification.
+- When in doubt about GPUI API shape, don't hallucinate a plausible-looking API — check GPUI's source (or GPUI Component for patterns) first, or flag that it needs verification.
 
 ## Out of scope reminders (Phase 3 — do not build these yet)
 - Vector embeddings / semantic search

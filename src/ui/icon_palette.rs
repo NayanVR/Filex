@@ -51,12 +51,17 @@ pub fn oklch((l, c, h): Lch) -> Rgba {
         chroma -= 0.004;
         rgb = oklch_to_linear((l, chroma.max(0.), h));
     }
-    Rgba::new(encode(rgb[0]), encode(rgb[1]), encode(rgb[2]), 1.)
+    Rgba {
+        r: encode(rgb[0]),
+        g: encode(rgb[1]),
+        b: encode(rgb[2]),
+        a: 1.,
+    }
 }
 
 /// The OKLab opponent axes (a, b) of an sRGB colour.
 fn lab_ab(color: Rgba) -> (f32, f32) {
-    let [r, g, b] = [color.red, color.green, color.blue].map(decode);
+    let [r, g, b] = [color.r, color.g, color.b].map(decode);
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -90,7 +95,7 @@ const NEUTRAL_FOLDER: (f32, f32) = (260., 0.15);
 /// WCAG relative luminance.
 #[cfg(test)]
 fn luminance(c: Rgba) -> f32 {
-    let [r, g, b] = [c.red, c.green, c.blue].map(decode);
+    let [r, g, b] = [c.r, c.g, c.b].map(decode);
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
@@ -104,12 +109,7 @@ pub(super) fn contrast(a: Rgba, b: Rgba) -> f32 {
 /// `#rrggbb` for embedding a colour in generated SVG.
 pub fn hex(c: Rgba) -> String {
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        byte(c.red),
-        byte(c.green),
-        byte(c.blue)
-    )
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
 /// A family's hue and how much of the full chroma it takes (neutral
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn out_of_gamut_colours_clamp_into_srgb() {
         let c = oklch((0.6, 0.4, 150.));
-        for v in [c.red, c.green, c.blue] {
+        for v in [c.r, c.g, c.b] {
             assert!((0. ..=1.).contains(&v));
         }
     }

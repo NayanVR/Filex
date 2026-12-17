@@ -296,7 +296,7 @@ pub fn logo_layer(layer: LogoLayer) -> Option<Arc<RenderImage>> {
 
 fn color_hex(color: Rgba) -> u32 {
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
-    (byte(color.red) << 16) | (byte(color.green) << 8) | byte(color.blue)
+    (byte(color.r) << 16) | (byte(color.g) << 8) | byte(color.b)
 }
 
 /// A folder in the accent's colours, with a special folder's symbol pressed

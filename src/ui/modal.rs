@@ -68,7 +68,7 @@ pub fn panel(theme: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 fn dialog_shadow(theme: &Theme) -> Vec<BoxShadow> {
-    let shadow = gpui::rgb_to_hsla(theme.float_shadow);
+    let shadow = gpui::Hsla::from(theme.float_shadow);
     vec![
         BoxShadow::new(px(0.), px(24.), shadow)
             .blur_radius(px(48.))

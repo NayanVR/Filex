@@ -55,18 +55,18 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 }
 
 fn luminance(c: Rgba) -> f32 {
-    0.299 * c.red + 0.587 * c.green + 0.114 * c.blue
+    0.299 * c.r + 0.587 * c.g + 0.114 * c.b
 }
 
 fn with_alpha(c: Rgba, a: f32) -> Rgba {
-    Rgba { alpha: a, ..c }
+    Rgba { a, ..c }
 }
 
 /// `c` moved fraction `t` of the way toward white: a filled button's
 /// hover (see [`super::button`]).
 pub fn lift(c: Rgba, t: f32) -> Rgba {
     Rgba {
-        alpha: c.alpha,
+        a: c.a,
         ..blend(c, rgb(0xffffff), t)
     }
 }
@@ -75,7 +75,7 @@ pub fn lift(c: Rgba, t: f32) -> Rgba {
 /// pressed.
 pub fn sink(c: Rgba, t: f32) -> Rgba {
     Rgba {
-        alpha: c.alpha,
+        a: c.a,
         ..blend(c, rgb(0x000000), t)
     }
 }
@@ -91,12 +91,12 @@ const GLASS_BLUR: f32 = 28.;
 
 /// Composite `over` onto `base` at fraction `t` (opaque result).
 fn blend(base: Rgba, over: Rgba, t: f32) -> Rgba {
-    Rgba::new(
-        base.red + (over.red - base.red) * t,
-        base.green + (over.green - base.green) * t,
-        base.blue + (over.blue - base.blue) * t,
-        1.0,
-    )
+    Rgba {
+        r: base.r + (over.r - base.r) * t,
+        g: base.g + (over.g - base.g) * t,
+        b: base.b + (over.b - base.b) * t,
+        a: 1.0,
+    }
 }
 
 /// A complete set of semantic colors. Cheap to copy (a handful of
@@ -432,7 +432,7 @@ pub mod fixed {
 
     /// `color` at `alpha` opacity.
     pub fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
-        color.alpha = alpha;
+        color.a = alpha;
         color
     }
 
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn transparency_off_makes_glass_opaque() {
         for theme in [Theme::light(), Theme::dark(), Theme::oled()] {
-            assert!(theme.glass.alpha < 1.0 && theme.blur > 0.);
+            assert!(theme.glass.a < 1.0 && theme.blur > 0.);
             let flat = theme.with_transparency(false);
             assert_eq!(flat.glass, theme.elevated);
             assert_eq!(flat.blur, 0.);
@@ -602,7 +602,7 @@ mod tests {
             AccentColor::Green,
         );
         assert_ne!(green.glow, light.glow);
-        assert!(green.glow.green > green.glow.red);
+        assert!(green.glow.g > green.glow.r);
         let oled = Theme::resolve(ThemeMode::Oled, WindowAppearance::Dark, AccentColor::Pink);
         assert_eq!(oled.glow, oled.panel);
     }
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn lift_brightens_and_keeps_alpha() {
         let lifted = lift(rgba(0x00000080), 0.5);
-        assert_eq!((lifted.red, lifted.alpha), (0.5, rgba(0x00000080).alpha));
+        assert_eq!((lifted.r, lifted.a), (0.5, rgba(0x00000080).a));
     }
 
     #[test]
@@ -634,11 +634,8 @@ mod tests {
     #[test]
     fn color_math_is_channelwise() {
         let grey = blend(rgb(0x000000), rgb(0xffffff), 0.5);
-        assert_eq!(
-            (grey.red, grey.green, grey.blue, grey.alpha),
-            (0.5, 0.5, 0.5, 1.0)
-        );
-        assert_eq!(with_alpha(rgb(0xffffff), 0.25).alpha, 0.25);
+        assert_eq!((grey.r, grey.g, grey.b, grey.a), (0.5, 0.5, 0.5, 1.0));
+        assert_eq!(with_alpha(rgb(0xffffff), 0.25).a, 0.25);
         assert!((luminance(rgb(0xffffff)) - 1.0).abs() < 1e-6);
         assert_eq!(luminance(rgb(0x000000)), 0.0);
     }
@@ -733,6 +730,6 @@ mod tests {
     #[test]
     fn sink_darkens_and_keeps_alpha() {
         let sunk = sink(rgba(0xffffff80), 0.5);
-        assert_eq!((sunk.red, sunk.alpha), (0.5, rgba(0xffffff80).alpha));
+        assert_eq!((sunk.r, sunk.a), (0.5, rgba(0xffffff80).a));
     }
 }

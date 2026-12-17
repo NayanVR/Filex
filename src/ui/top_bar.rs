@@ -199,10 +199,7 @@ pub fn magic_toggle(theme: &Theme, active: bool) -> Stateful<Div> {
     let (bg, tint) = if active {
         (theme.selected, theme.accent)
     } else {
-        (
-            gpui::hsla_to_rgba(gpui::transparent_black()),
-            theme.text_dim,
-        )
+        (gpui::Rgba::from(gpui::transparent_black()), theme.text_dim)
     };
     div()
         .id("magic-toggle")

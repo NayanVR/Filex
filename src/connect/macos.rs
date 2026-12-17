@@ -71,7 +71,11 @@ pub(super) fn eject_outcome(success: bool, output: &str, mount: &Path) -> Result
             "Couldn’t eject {label}: files on it are still open."
         )));
     }
-    let reason = output.lines().map(str::trim).filter(|l| !l.is_empty()).last();
+    let reason = output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last();
     Err(ConnectError::Failed(match reason {
         Some(reason) => format!("Couldn’t eject {label}: {reason}"),
         None => format!("Couldn’t eject {label}."),
@@ -220,7 +224,10 @@ mod tests {
     #[test]
     fn eject_errors_read_plainly() {
         let mount = Path::new("/Volumes/USB");
-        assert_eq!(eject_outcome(true, "Disk /Volumes/USB ejected", mount), Ok(()));
+        assert_eq!(
+            eject_outcome(true, "Disk /Volumes/USB ejected", mount),
+            Ok(())
+        );
         let busy = "Volume USB on disk4s1 failed to unmount: dissented by PID 812 (/bin/zsh)\n";
         assert!(matches!(
             eject_outcome(false, busy, mount),

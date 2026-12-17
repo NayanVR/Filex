@@ -15,14 +15,6 @@ pub(super) struct PrepaintState {
     scroll_offset: Pixels,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -66,7 +58,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), gpui::rgb_to_hsla(theme.text_dim))
+            (input.placeholder.clone(), gpui::Hsla::from(theme.text_dim))
         } else {
             (content, style.color)
         };
@@ -78,7 +70,6 @@ impl Element for TextElement {
             background_color: None,
             underline: None,
             strikethrough: None,
-            letter_spacing: None,
         };
         let runs = if let Some(marked_range) = input.marked_range.as_ref() {
             vec![

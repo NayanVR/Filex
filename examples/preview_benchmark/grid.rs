@@ -249,7 +249,7 @@ pub fn run(backend: String, dir: PathBuf, output: PathBuf) -> Result<()> {
                     })
                 },
             )
-            .expect("benchmark GPU window creation failed");
+            .detach_and_log_err(cx);
         });
     Ok(())
 }

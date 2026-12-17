@@ -404,12 +404,22 @@ pub fn active_keys(spec: &Shortcut, overrides: &BTreeMap<String, String>) -> Vec
     }
 }
 
+/// The OS whose conventions keystrokes are parsed and written in
+/// (`secondary` is cmd on macOS, ctrl elsewhere).
+pub(super) const HOST_OS: gpui::OperatingSystem = if cfg!(target_os = "macos") {
+    gpui::OperatingSystem::Mac
+} else if cfg!(target_os = "windows") {
+    gpui::OperatingSystem::Windows
+} else {
+    gpui::OperatingSystem::Linux
+};
+
 fn normalize(chord: &str) -> Result<String, String> {
     if chord.split_whitespace().count() != 1 {
         return Err("Use one key combination.".into());
     }
-    gpui::Keystroke::parse(chord)
-        .map(|k| k.unparse())
+    gpui::Keystroke::parse_with_os(chord, HOST_OS)
+        .map(|k| k.unparse(HOST_OS))
         .map_err(|_| "That key combination isn’t supported.".into())
 }
 
@@ -419,7 +429,8 @@ pub fn validate(
     overrides: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let normalized = normalize(chord)?;
-    let key = gpui::Keystroke::parse(&normalized).map_err(|_| "Unsupported shortcut")?;
+    let key =
+        gpui::Keystroke::parse_with_os(&normalized, HOST_OS).map_err(|_| "Unsupported shortcut")?;
     if matches!(
         key.key.as_str(),
         "escape" | "shift" | "control" | "alt" | "cmd" | "platform" | "fn"
@@ -484,7 +495,7 @@ pub fn validate(
     Ok(normalized)
 }
 
-pub fn bindings(overrides: &BTreeMap<String, String>) -> Vec<KeyBinding> {
+pub fn bindings(overrides: &BTreeMap<String, String>, cx: &App) -> Vec<KeyBinding> {
     let mut output = vec![];
     for spec in catalog() {
         // Invalid hand-edited settings fall back to the default instead of panicking.
@@ -500,7 +511,7 @@ pub fn bindings(overrides: &BTreeMap<String, String>) -> Vec<KeyBinding> {
             active_keys(&spec, overrides)
         };
         for key in keys {
-            let Ok(stroke) = gpui::Keystroke::parse(&key) else {
+            let Ok(stroke) = gpui::Keystroke::parse_with_os(&key, HOST_OS) else {
                 continue;
             };
             let text_key = !stroke.modifiers.control
@@ -530,7 +541,7 @@ pub fn bindings(overrides: &BTreeMap<String, String>) -> Vec<KeyBinding> {
                 ),
                 false,
                 None,
-                &gpui::DummyKeyboardMapper,
+                cx,
             ) {
                 output.push(binding);
             }
@@ -567,7 +578,8 @@ pub fn bindings(overrides: &BTreeMap<String, String>) -> Vec<KeyBinding> {
 
 pub fn install(overrides: &BTreeMap<String, String>, cx: &mut App) {
     cx.clear_key_bindings();
-    cx.bind_keys(bindings(overrides));
+    let bindings = bindings(overrides, cx);
+    cx.bind_keys(bindings);
     search_input::keymap::bind_keys(cx);
 }
 
@@ -579,7 +591,7 @@ pub fn label(chord: &str) -> String {
 }
 
 fn label_for(chord: &str, mac: bool) -> String {
-    let Ok(key) = gpui::Keystroke::parse(chord) else {
+    let Ok(key) = gpui::Keystroke::parse_with_os(chord, HOST_OS) else {
         return chord.to_owned();
     };
     let mut parts: Vec<String> = vec![];
@@ -718,7 +730,8 @@ mod tests {
         contexts: &[&str],
         overrides: &BTreeMap<String, String>,
     ) -> Vec<String> {
-        let mut all_bindings = bindings(overrides);
+        let cx = gpui::TestAppContext::single();
+        let mut all_bindings = cx.update(|cx| bindings(overrides, cx));
         all_bindings.extend(search_input::keymap::key_bindings());
         let keymap = gpui::Keymap::new(all_bindings);
         let contexts: Vec<_> = contexts
@@ -726,7 +739,10 @@ mod tests {
             .map(|s| gpui::KeyContext::parse(s).unwrap())
             .collect();
         keymap
-            .bindings_for_input(&[gpui::Keystroke::parse(chord).unwrap()], &contexts)
+            .bindings_for_input(
+                &[gpui::Keystroke::parse_with_os(chord, HOST_OS).unwrap()],
+                &contexts,
+            )
             .0
             .iter()
             .map(|b| b.action().name().to_string())
@@ -839,12 +855,8 @@ mod tests {
 
     #[test]
     fn invalid_persisted_shortcuts_do_not_panic() {
-        assert!(
-            !bindings(&BTreeMap::from([(
-                "search".into(),
-                "bad-key-sequence".into()
-            )]))
-            .is_empty()
-        );
+        let overrides = BTreeMap::from([("search".into(), "bad-key-sequence".into())]);
+        let cx = gpui::TestAppContext::single();
+        assert!(!cx.update(|cx| bindings(&overrides, cx)).is_empty());
     }
 }

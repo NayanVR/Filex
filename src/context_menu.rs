@@ -1046,8 +1046,15 @@ mod tests {
         };
         let open = [(Command::Open, false), (Command::OpenInNewTab, false)];
         let remove = (Command::Disconnect, true);
-        assert_eq!(drive_menu("Media".into(), DriveKind::Fixed)[0], Row::Heading("Media".into()));
-        assert_eq!(commands(DriveKind::Fixed), open, "the system disk can't be ejected");
+        assert_eq!(
+            drive_menu("Media".into(), DriveKind::Fixed)[0],
+            Row::Heading("Media".into())
+        );
+        assert_eq!(
+            commands(DriveKind::Fixed),
+            open,
+            "the system disk can't be ejected"
+        );
         assert_eq!(commands(DriveKind::Network), [open[0], open[1], remove]);
         let removable = commands(DriveKind::Removable);
         if cfg!(windows) {

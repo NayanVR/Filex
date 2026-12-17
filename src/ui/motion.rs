@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Pixels, ScrollHandle, ScrollWheelEvent, Window, point, px};
+use gpui::{Pixels, ScrollEvent, ScrollHandle, Window, point, px};
 
 /// Side panels sliding open or shut.
 pub const PANEL: Duration = Duration::from_millis(180);
@@ -96,7 +96,7 @@ pub fn approach(current: f32, target: f32, dt: f32) -> f32 {
 /// gpui applies a mouse-wheel notch as one instant jump of several lines,
 /// which reads as jank on a short page. Pair this with a container that
 /// is `overflow_hidden()` + `track_scroll(handle)` (so gpui's own wheel
-/// handler stays out of it) and route its `on_scroll_wheel` to
+/// handler stays out of it) and route its `on_scroll` to
 /// [`SmoothScroll::wheel`]. Precise (touchpad) deltas still apply 1:1 —
 /// they're already smooth, and easing them would add lag.
 #[derive(Default)]
@@ -110,7 +110,7 @@ pub struct SmoothScroll {
 
 impl SmoothScroll {
     /// Feed a wheel event. Returns true when the view should re-render.
-    pub fn wheel(&mut self, event: &ScrollWheelEvent, line_height: Pixels) -> bool {
+    pub fn wheel(&mut self, event: &ScrollEvent, line_height: Pixels) -> bool {
         let delta = f32::from(event.delta.pixel_delta(line_height).y);
         if delta == 0. {
             return false;

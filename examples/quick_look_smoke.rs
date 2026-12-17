@@ -138,37 +138,37 @@ mod harness {
                 TogglePreview,
                 Some("PreviewSmoke"),
             )]);
-            let w = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        ..Default::default()
-                    },
-                    |_, cx| {
-                        cx.new(|cx| Harness {
-                            viewer: None,
-                            updates: 0,
-                            focus: cx.focus_handle(),
-                            fixtures: fixtures.clone(),
-                        })
-                    },
-                )
-                .unwrap();
+            let harness_fixtures = fixtures.clone();
+            let w = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                move |_, cx| {
+                    cx.new(|cx| Harness {
+                        viewer: None,
+                        updates: 0,
+                        focus: cx.focus_handle(),
+                        fixtures: harness_fixtures,
+                    })
+                },
+            );
             cx.activate(true);
             // Match Filex's service probe: another foreground task updates the
             // app while Quick Look may pump a nested native event loop.
             cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1))
-                        .await;
-                    if w.update(cx, |h, _, _| h.updates += 1).is_err() {
-                        break;
+                let w = w.await.unwrap();
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
+                        if w.update(cx, |h, _, _| h.updates += 1).is_err() {
+                            break;
+                        }
                     }
-                }
-            })
-            .detach();
-            cx.spawn(async move |cx| {
+                })
+                .detach();
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let host = w
                     .update(cx, |h, window, cx| {

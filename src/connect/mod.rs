@@ -199,9 +199,14 @@ mod tests {
         let connector =
             FAILS.get_or_init(|| Fixed(Err(in_use(std::path::Path::new("/mnt/media")))));
         let (tx, rx) = mpsc::channel();
-        disconnect_on_thread(connector, PathBuf::from("/mnt/media"), false, move |result| {
-            let _ = tx.send(result);
-        });
+        disconnect_on_thread(
+            connector,
+            PathBuf::from("/mnt/media"),
+            false,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        );
         let result = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(
             result,
