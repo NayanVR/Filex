@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,32 +82,46 @@ impl Wal {
         let (_, entries) = Self::open(&self.path)?;
         let tmp = self.path.with_extension("checkpoint");
         let _ = std::fs::remove_file(&tmp);
-        let (mut replacement, _) = Self::open(&tmp)?;
+        let (replacement, _) = Self::open(&tmp)?;
+        // One sync for the whole copy, not one per frame: per-frame syncs
+        // are a full cache flush each on macOS, so an 85 MB tail took
+        // ~20 minutes with the writer blocked. The tmp file only becomes
+        // the log after this sync, so a crash mid-copy loses nothing.
+        let mut out = BufWriter::new(replacement.file);
         for tx in entries.iter().filter(|tx| tx.sequence > through) {
-            replacement.append(tx)?;
+            write_frame(&mut out, tx)?;
         }
-        replacement.file.sync_all()?;
+        let file = out.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
         // Windows refuses to replace a file that has open handles, so release
         // ours first. std opens with FILE_SHARE_DELETE, so the source may stay open.
-        self.file = replacement.file;
+        self.file = file;
         let replaced = super::manifest::replace_file(&tmp, &self.path);
         // Reopen either way so appends never land in the temporary file.
         let (new, _) = Self::open(&self.path)?;
         *self = new;
         replaced
     }
+    /// Append one transaction and make it durable before returning.
     pub fn append(&mut self, tx: &Transaction) -> Result<()> {
-        let payload = serde_json::to_vec(tx)?;
-        ensure!(
-            payload.len() <= 32 * 1024 * 1024,
-            "WAL transaction too large"
-        );
-        self.file.write_all(&(payload.len() as u32).to_le_bytes())?;
-        self.file.write_all(&payload)?;
-        self.file.write_all(&Sha256::digest(&payload))?;
+        write_frame(&mut self.file, tx)?;
         self.file.sync_data()?;
         Ok(())
     }
+}
+/// Write one `len | JSON payload | SHA-256` frame, without syncing. The
+/// size check runs before any byte is written, so a rejected transaction
+/// leaves the log untouched.
+fn write_frame(out: &mut impl Write, tx: &Transaction) -> Result<()> {
+    let payload = serde_json::to_vec(tx)?;
+    ensure!(
+        payload.len() <= 32 * 1024 * 1024,
+        "WAL transaction too large"
+    );
+    out.write_all(&(payload.len() as u32).to_le_bytes())?;
+    out.write_all(&payload)?;
+    out.write_all(&Sha256::digest(&payload))?;
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -190,6 +204,28 @@ mod tests {
         let (_, entries) = Wal::open(&path).unwrap();
         assert_eq!(sequences(&entries), [4, 5, 6]);
         assert!(!path.with_extension("checkpoint").exists());
+    }
+    /// Regression: checkpoint synced once per copied frame, which on macOS
+    /// is a full cache flush each; a large log blocked the writer for
+    /// minutes. 2000 frames at even 1 ms per sync blows this bound.
+    #[test]
+    fn checkpoint_of_many_frames_syncs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wal");
+        let file = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let mut out = BufWriter::new(file);
+        for seq in 1..=2000 {
+            write_frame(&mut out, &tx(seq)).unwrap();
+        }
+        drop(out);
+        let (mut wal, _) = Wal::open(&path).unwrap();
+        let started = std::time::Instant::now();
+        wal.checkpoint(10).unwrap();
+        let elapsed = started.elapsed();
+        drop(wal);
+        let (_, entries) = Wal::open(&path).unwrap();
+        assert_eq!(sequences(&entries), (11..=2000).collect::<Vec<_>>());
+        assert!(elapsed < std::time::Duration::from_millis(1500), "{elapsed:?}");
     }
     #[test]
     fn checkpoint_past_last_sequence_empties_log_and_accepts_next() {

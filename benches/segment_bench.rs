@@ -214,9 +214,45 @@ fn build_home_tree(c: &mut Criterion) {
     group.finish();
 }
 
+/// Checkpointing a 5k-transaction WAL tail, as every full build does. The
+/// copy is synced once, not per frame (a full cache flush each on macOS).
+fn wal_checkpoint(c: &mut Criterion) {
+    use filex::catalog::wal::{Delta, Transaction, Wal};
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    // Seed the frames by hand: 5k `append`s would be 5k syncs.
+    let mut template = Vec::new();
+    for sequence in 1..=5_000u64 {
+        let tx = Transaction {
+            sequence,
+            deltas: vec![Delta::Delete(sequence)],
+            next_id: sequence + 1,
+        };
+        let payload = serde_json::to_vec(&tx).unwrap();
+        template.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        template.extend_from_slice(&payload);
+        template.extend_from_slice(&Sha256::digest(&payload));
+    }
+    let path = dir.path().join("wal");
+    let mut group = c.benchmark_group("wal_checkpoint");
+    group.sample_size(10);
+    group.bench_function("5k_frames", |b| {
+        b.iter_batched(
+            || {
+                std::fs::write(&path, &template).unwrap();
+                Wal::open(&path).unwrap().0
+            },
+            |mut wal| wal.checkpoint(1).unwrap(),
+            criterion::BatchSize::PerIteration,
+        )
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench,
+    wal_checkpoint,
     build_home_tree,
     enumerate_lookup,
     search_with_overlay
