@@ -42,11 +42,11 @@ fn bench_thumbnails(c: &mut Criterion) {
     group.bench_function("busy_admission", |b| {
         b.iter(|| cache.start(black_box(Path::new("visible"))))
     });
-    cache.finish(Path::new("a"), thumbnails::decode_thumbnail(&path));
+    cache.finish(Path::new("a"), thumbnails::load(&path));
     // Exercise the exact production cache lookup and Ready payload too.
     group.bench_function("ready_lookup", |b| {
         b.iter(|| {
-            if let Some(thumbnails::ThumbnailState::Ready(image)) =
+            if let Some(thumbnails::ThumbnailState::Ready(image, _)) =
                 cache.get(black_box(Path::new("a")))
             {
                 black_box(image);

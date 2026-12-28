@@ -9,8 +9,10 @@
 //! finish and warm the bounded cache. Large/corrupt images keep their file icon.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use gpui::RenderImage;
@@ -32,10 +34,14 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 32_768;
 
+/// A decoded preview with a video's length.
+pub type Thumbnail = (Arc<RenderImage>, Option<Duration>);
+
 #[derive(Clone)]
 pub enum ThumbnailState {
     Loading,
-    Ready(Arc<RenderImage>),
+    /// The preview, and how long the clip is if it is a video that says.
+    Ready(Arc<RenderImage>, Option<Duration>),
     Failed,
 }
 
@@ -73,12 +79,12 @@ impl Cache {
         self.in_flight == 0
     }
 
-    pub fn finish(&mut self, path: &Path, decoded: Result<Arc<RenderImage>>) {
+    pub fn finish(&mut self, path: &Path, decoded: Result<Thumbnail>) {
         let Some(state @ ThumbnailState::Loading) = self.entries.get_mut(path) else {
             return; // unknown or already completed request
         };
         *state = match decoded {
-            Ok(image) => ThumbnailState::Ready(image),
+            Ok((image, length)) => ThumbnailState::Ready(image, length),
             Err(_) => ThumbnailState::Failed,
         };
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -99,6 +105,72 @@ pub fn decode_thumbnail(path: &Path) -> Result<Arc<RenderImage>> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn decode_preview(path: &Path) -> Result<Arc<RenderImage>> {
     decoder_result(|| decode_image(path, PREVIEW_EDGE, false))
+}
+
+/// Decode `path`'s preview and read a video's length. Blocking — call on
+/// the background executor.
+pub fn load(path: &Path) -> Result<Thumbnail> {
+    let image = load_thumbnail(path)?;
+    Ok((image, video_length(path)))
+}
+
+/// How long an MP4 or QuickTime clip runs, from its movie header. Other
+/// containers (and damaged files) have no length here, never an error.
+fn video_length(path: &Path) -> Option<Duration> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
+        return None;
+    }
+    movie_length(&mut std::fs::File::open(path).ok()?)
+}
+
+/// Walk ISO base media boxes to `moov/mvhd` (ISO/IEC 14496-12 §8.2.2),
+/// seeking over everything else so a multi-GB clip costs a few reads.
+/// Assumes big-endian `size, type` headers, with 1 meaning a 64-bit size
+/// follows and 0 "to the end of the file".
+fn movie_length(file: &mut (impl Read + Seek)) -> Option<Duration> {
+    // Far more top-level boxes than a real file has; bounds a hostile one.
+    for _ in 0..256 {
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header).ok()?;
+        let mut body = match u32::from_be_bytes(header[..4].try_into().ok()?) {
+            1 => {
+                let mut large = [0u8; 8];
+                file.read_exact(&mut large).ok()?;
+                u64::from_be_bytes(large).checked_sub(16)?
+            }
+            size => u64::from(size).checked_sub(8)?,
+        };
+        match &header[4..] {
+            b"moov" => continue, // its children come next
+            b"mvhd" => {
+                let mut head = [0u8; 32];
+                let len = body.min(32) as usize;
+                file.read_exact(&mut head[..len]).ok()?;
+                let u32_at =
+                    |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+                // Version 1 widens the two dates and the duration to 64 bits.
+                let (scale, units) = if head[0] == 1 {
+                    let high = u64::from(u32_at(24)?) << 32;
+                    (u32_at(20)?, high | u64::from(u32_at(28)?))
+                } else {
+                    (u32_at(12)?, u64::from(u32_at(16)?))
+                };
+                // All ones: the writer didn't know.
+                if scale == 0 || units == 0 || units == u64::MAX || units == u64::from(u32::MAX) {
+                    return None;
+                }
+                return Some(Duration::from_secs(units / u64::from(scale)));
+            }
+            _ => {}
+        }
+        while body > 0 {
+            let step = body.min(i64::MAX as u64);
+            file.seek(SeekFrom::Current(step as i64)).ok()?;
+            body -= step;
+        }
+    }
+    None
 }
 
 /// Production routing. Pure Rust decoding remains separately measurable.
@@ -166,7 +238,38 @@ fn decode_image(path: &Path, edge: u32, enlarge: bool) -> Result<Arc<RenderImage
 mod tests {
     use super::*;
 
-    fn failed() -> Result<Arc<RenderImage>> {
+    #[test]
+    fn movie_length_comes_from_the_movie_header() {
+        let boxed = |kind: &[u8; 4], body: &[u8]| {
+            let mut out = (body.len() as u32 + 8).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        };
+        // Version 0: flags, two dates, timescale 600, 247 s.
+        let mut header = vec![0u8; 12];
+        header.extend_from_slice(&600u32.to_be_bytes());
+        header.extend_from_slice(&(600u32 * 247).to_be_bytes());
+        header.extend_from_slice(&[0; 80]);
+        let mut clip = boxed(b"ftyp", b"isom");
+        clip.extend(boxed(b"mdat", &[7; 1000]));
+        clip.extend(boxed(b"moov", &boxed(b"mvhd", &header)));
+        let length = |bytes: &[u8]| movie_length(&mut std::io::Cursor::new(bytes));
+        assert_eq!(length(&clip), Some(Duration::from_secs(247)));
+        // Version 1: 64-bit dates and duration.
+        let mut wide = vec![1u8, 0, 0, 0];
+        wide.extend_from_slice(&[0; 16]);
+        wide.extend_from_slice(&1000u32.to_be_bytes());
+        wide.extend_from_slice(&3_723_000u64.to_be_bytes());
+        let clip = boxed(b"moov", &boxed(b"mvhd", &wide));
+        assert_eq!(length(&clip), Some(Duration::from_secs(3723)));
+        // Cut short, empty and nonsense sizes all say "unknown".
+        assert_eq!(length(&clip[..20]), None);
+        assert_eq!(length(&[]), None);
+        assert_eq!(length(&[0, 0, 0, 3, b'm', b'o', b'o', b'v']), None);
+    }
+
+    fn failed() -> Result<Thumbnail> {
         Err(anyhow::anyhow!("injected decode failure"))
     }
 

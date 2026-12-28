@@ -10,11 +10,28 @@ impl Workspace {
     /// A thumbnail fills `edge`; artwork is drawn at `edge * art_scale`, so a
     /// grid can give previews the whole card while icons stay balanced —
     /// including an image's icon shown until (or instead of) its preview.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_icon_cell(
         &mut self,
         name: &str,
         path: &Path,
         is_dir: bool,
+        badge: Option<Badge>,
+        edge: f32,
+        art_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let cell = self.render_icon(name, path, is_dir, badge, edge, art_scale, cx);
+        ui::icon::badged(cx.theme(), cell, badge, edge * art_scale)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_icon(
+        &mut self,
+        name: &str,
+        path: &Path,
+        is_dir: bool,
+        badge: Option<Badge>,
         edge: f32,
         art_scale: f32,
         cx: &mut Context<Self>,
@@ -22,10 +39,17 @@ impl Workspace {
         let kind = FileKind::of(name, is_dir);
         let thumbnail_candidate = kind == FileKind::Image
             || (cfg!(windows) && !is_dir && filex::platform_preview::policy::shell_candidate(path));
-        if thumbnail_candidate && self.settings.read(cx).settings().thumbnails_enabled {
+        // Reading an online-only file downloads it: opening a folder must not.
+        let local = badge != Some(Badge::OnlineOnly);
+        if thumbnail_candidate && local && self.settings.read(cx).settings().thumbnails_enabled {
             match self.thumbnails.get(path) {
-                Some(ThumbnailState::Ready(imagery)) => {
-                    return ui::icon::thumbnail_icon(imagery.clone(), edge);
+                Some(ThumbnailState::Ready(imagery, length)) => {
+                    let preview = match kind {
+                        FileKind::Video => ui::icon::Preview::Video(*length),
+                        FileKind::Document => ui::icon::Preview::Document,
+                        _ => ui::icon::Preview::Picture,
+                    };
+                    return ui::icon::thumbnail_icon(cx.theme(), imagery.clone(), preview, edge);
                 }
                 Some(_) => {}
                 None => self.request_thumbnail(path.to_path_buf(), cx),
@@ -212,22 +236,9 @@ impl Workspace {
                             pictures
                                 .into_iter()
                                 .map(|(ix, name, source)| {
-                                    let thumb =
-                                        this.render_icon_cell(&name, &source, false, 24., 1., cx);
-                                    // A framed square, so a wide screenshot
-                                    // reads as a picture, not a stray sliver.
-                                    let tile = div()
-                                        .size(px(24.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_sm()
-                                        .overflow_hidden()
-                                        .bg(theme.field)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .child(thumb);
-                                    (ix, tile.into_any_element())
+                                    let thumb = this
+                                        .render_icon_cell(&name, &source, false, None, 24., 1., cx);
+                                    (ix, thumb)
                                 })
                                 .collect();
                         let Some(state) = this.magic.as_ref() else {
@@ -784,7 +795,7 @@ impl Workspace {
         let Some(entry) = self.entries.get(ix) else {
             return div().into_any_element();
         };
-        let is_dir = entry.is_dir;
+        let (is_dir, badge) = (entry.is_dir, entry.badge);
         let is_selected = self.active_selection().contains(ix);
         let (name, path) = (entry.name.clone(), entry.path.clone());
         // No date or size under a card: a grey line under every tile was
@@ -796,7 +807,7 @@ impl Workspace {
         // The area is shorter than the icon edge; the art stays 80% of
         // the edge, and a preview fills the (shorter) area.
         let area = ui::grid::icon_area_height(size);
-        let icon = self.render_icon_cell(&name, &path, is_dir, area, 0.8 * size / area, cx);
+        let icon = self.render_icon_cell(&name, &path, is_dir, badge, area, 0.8 * size / area, cx);
         let (label, truncated) =
             ui::grid::card_name(theme, width, &name, is_selected.then_some(focused), cx);
         let card = ui::grid::card(("card", ix), size, width)
@@ -857,7 +868,7 @@ impl Workspace {
                         // Copy row data out first: the icon cell needs &mut self (it may
                         // schedule a thumbnail decode) while `entry` borrows self.
                         let entry = this.entries.get(ix)?;
-                        let is_dir = entry.is_dir;
+                        let (is_dir, badge) = (entry.is_dir, entry.badge);
                         let size = entry.size;
                         let modified = entry.modified;
                         let pending = this.meta_pending;
@@ -865,8 +876,15 @@ impl Workspace {
                         let (name, path) = (entry.name.clone(), entry.path.clone());
                         let kind = FileKind::describe(&name, is_dir);
                         let name_tip: SharedString = name.clone().into();
-                        let icon =
-                            this.render_icon_cell(&name, &path, is_dir, theme.icon_size, 1., cx);
+                        let icon = this.render_icon_cell(
+                            &name,
+                            &path,
+                            is_dir,
+                            badge,
+                            theme.icon_size,
+                            1.,
+                            cx,
+                        );
                         let rename_input = this
                             .renaming
                             .as_ref()
@@ -1006,8 +1024,15 @@ impl Workspace {
                         let full_path: SharedString = display_path(&path).into();
                         let facts = this.search_meta.get(&path).copied();
                         let matches = ui::list_row::match_ranges(&name, &words);
-                        let icon =
-                            this.render_icon_cell(&name, &path, is_dir, theme.icon_size, 1., cx);
+                        let icon = this.render_icon_cell(
+                            &name,
+                            &path,
+                            is_dir,
+                            None,
+                            theme.icon_size,
+                            1.,
+                            cx,
+                        );
                         let menu_closed = this.context_menu.is_none();
                         let row = ui::list_row::list_row(&theme, ix, is_selected)
                             .when(menu_closed, |row| {

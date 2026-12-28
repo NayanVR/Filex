@@ -116,16 +116,38 @@ one GPUI image id. Folder entries for an old accent are dropped when the accent
 changes. A row costs a mutex lock and a hash lookup, the same as the folder
 cache before it. Search and navigation paths are unchanged.
 
+## Badges
+
+One slot, bottom right, ringed in the list's background (`ui::icon::badged`).
+The listing decides what it says (`listing::Badge`); when several apply, the
+first of these wins:
+
+| Badge | Mark | Known from |
+|---|---|---|
+| Broken link | red, × | a link whose target `stat`s as "not found" |
+| No access | red, − | mode bits, then `access(2)` only for entries they shut out |
+| Shortcut | grey, ↗ | symlink, junction, `.lnk`, `.url` |
+| Online only | accent, ↓ | macOS `SF_DATALESS`, Windows recall/offline attributes |
+
+Links show with the names; the rest arrive with the size and date columns.
+Online-only files get no thumbnail, since reading one would download it.
+Search results carry no badges: the index doesn't store these states.
+
+Limits: Windows has no "no access" badge (ACLs have no cheap per-entry
+answer), Linux has no common online-only marker, macOS privacy blocks and
+Finder alias files aren't detected.
+
 ## Thumbnails
 
-A preview fills the cell; icon artwork in a grid is drawn at 80% of it, for
-images too while their preview is missing, so cards stay balanced.
+- List rows: cropped square, with a hairline, so a column of pictures lines up.
+- Cards and details: the whole picture, fitted. Icon artwork in a grid is drawn
+  at 80% of the cell, for images too while their preview is missing.
+- Documents: a hairline around the page itself, not the cell.
+- Videos: a play mark, and the length for MP4 and QuickTime files (read from
+  the movie header). Only Windows makes video and document previews today.
 
 ## Not built yet
 
-- Badges (shortcut, online-only, syncing, no access, broken link) and the
-  single bottom-right slot: needs the listing to expose links, cloud state and
-  permissions.
-- Thumbnail rules: square crop with a hairline in list rows, play mark and
-  duration on video cards, document previews clipped to the paper.
+- A "syncing" badge: the state sits behind per-file Shell and File Provider
+  queries, too slow to ask for every row.
 - Visual check on macOS (verified on Linux/wgpu and Windows/DirectX).

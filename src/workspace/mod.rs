@@ -15,8 +15,8 @@ use gpui::{
 
 use filex::drives::{Drive, DriveKind};
 use filex::listing::{
-    Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified, format_size,
-    format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
+    Badge, Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified,
+    format_size, format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
 };
 use filex::ops::{self, FileOp};
 use filex::recents::Recents;

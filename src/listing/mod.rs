@@ -7,11 +7,13 @@ use anyhow::{Context as _, Result};
 
 use crate::settings::{GroupBy, SortBy, SortSettings};
 
+mod badge;
 mod date_order;
 mod group;
 mod platform;
 pub mod watch;
 
+pub use badge::Badge;
 pub use group::{Groups, Layout, Line};
 
 /// A single directory entry, sorted for display. GUI-free so it can be unit
@@ -28,6 +30,9 @@ pub struct Entry {
     /// Hidden by the platform's convention; the browse view filters on
     /// this unless the show-hidden-files setting is on.
     pub is_hidden: bool,
+    /// What its icon's badge says. Links are known from the first read;
+    /// the rest needs metadata, so it lands with [`backfill`].
+    pub badge: Option<Badge>,
 }
 
 /// Whether an entry counts as hidden. The dotfile convention applies on
@@ -54,7 +59,7 @@ pub fn read_dir_sorted(path: &Path, sort: &SortSettings) -> Result<Vec<Entry>> {
             Some(entry(
                 dirent.file_name().to_string_lossy().into_owned(),
                 dirent.path(),
-                file_type.is_dir(),
+                file_type,
                 dirent.metadata().ok().as_ref(),
             ))
         })
@@ -109,7 +114,7 @@ fn read_names(path: &Path, sort: &SortSettings) -> Result<Vec<Entry>> {
             let dirent = dirent.ok()?;
             let file_type = dirent.file_type().ok()?;
             let name = dirent.file_name().to_string_lossy().into_owned();
-            Some(entry(name, dirent.path(), file_type.is_dir(), None))
+            Some(entry(name, dirent.path(), file_type, None))
         })
         .collect();
     sort_entries(&mut entries, sort);
@@ -128,7 +133,14 @@ pub fn backfill(mut entries: Vec<Entry>, cancel: &AtomicBool) -> Option<Vec<Entr
         let metadata = std::fs::symlink_metadata(&slot.path).ok();
         let name = std::mem::take(&mut slot.name);
         let path = std::mem::take(&mut slot.path);
-        *slot = entry(name, path, slot.is_dir, metadata.as_ref());
+        *slot = match &metadata {
+            Some(metadata) => entry(name, path, metadata.file_type(), Some(metadata)),
+            None => Entry {
+                name,
+                path,
+                ..slot.clone()
+            },
+        };
     }
     Some(entries)
 }
@@ -139,15 +151,22 @@ fn open_dir(path: &Path) -> Result<std::fs::ReadDir> {
 
 /// One listing entry; without `metadata`, size is 0, mtime unknown and
 /// only the dotfile convention marks it hidden.
-fn entry(name: String, path: PathBuf, is_dir: bool, metadata: Option<&std::fs::Metadata>) -> Entry {
+fn entry(
+    name: String,
+    path: PathBuf,
+    file_type: std::fs::FileType,
+    metadata: Option<&std::fs::Metadata>,
+) -> Entry {
     let is_hidden = is_hidden_entry(&name, metadata);
+    let badge = Badge::of(&name, &path, file_type, metadata);
     Entry {
         name,
         path,
-        is_dir,
+        is_dir: file_type.is_dir(),
         size: metadata.map_or(0, |m| m.len()),
         modified: metadata.and_then(|m| m.modified().ok()),
         is_hidden,
+        badge,
     }
 }
 
@@ -695,6 +714,7 @@ mod tests {
             size: 0,
             modified: None,
             is_hidden: false,
+            badge: None,
         }
     }
 

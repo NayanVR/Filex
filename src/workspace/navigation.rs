@@ -384,7 +384,7 @@ impl Workspace {
                 .background_executor()
                 .spawn({
                     let path = path.clone();
-                    async move { thumbnails::load_thumbnail(&path) }
+                    async move { thumbnails::load(&path) }
                 })
                 .await;
             this.update(cx, |this, cx| {

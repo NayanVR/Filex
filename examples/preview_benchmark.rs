@@ -79,7 +79,7 @@ fn measure_decode(backend: &str, path: &Path, mode: &str, output: &Path) -> Resu
                 prime = Some("ok");
                 if backend == "filex" && mode == "cache" {
                     cache.start(path);
-                    cache.finish(path, Ok(image));
+                    cache.finish(path, Ok((image, None)));
                 }
             }
             Err(_) => prime = Some("failed"),
@@ -100,7 +100,7 @@ fn measure_decode(backend: &str, path: &Path, mode: &str, output: &Path) -> Resu
         let start = Instant::now();
         let decoded = if mode == "cache" && backend == "filex" {
             match cache.get(path) {
-                Some(thumbnails::ThumbnailState::Ready(image)) => Ok(image.clone()),
+                Some(thumbnails::ThumbnailState::Ready(image, _)) => Ok(image.clone()),
                 _ => Err(anyhow::anyhow!("cache miss")),
             }
         } else {

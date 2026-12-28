@@ -18,6 +18,7 @@ use gpui::{
 };
 
 use filex::file_types::{FileFamily, extension_label};
+use filex::listing::Badge;
 use filex::settings::FolderIcon;
 
 use super::icon_art::{self, LABEL_BOX, SizeClass, Symbol};
@@ -49,16 +50,159 @@ pub fn spinner(path: &'static str, color: Rgba, size: f32, id: impl Into<Element
         .into_any_element()
 }
 
-/// Fit the entire thumbnail inside a square cell, preserving its aspect ratio.
-/// Apply rounding to the image itself: GPUI passes its corner radii to the
-/// image painter at the fitted bounds, while a rounded parent only clips
-/// children to a rectangular content mask.
-pub fn thumbnail_icon(imagery: Arc<RenderImage>, edge: f32) -> AnyElement {
-    img(imagery)
+/// What a preview shows, which decides its frame.
+pub enum Preview {
+    Picture,
+    /// A page: outlined at every size, since white paper has no edge of its
+    /// own against a light card.
+    Document,
+    /// Marked with a play button and, when known, its length.
+    Video(Option<Duration>),
+}
+
+/// A decoded preview in a square cell. In a row it is cropped square inside
+/// a hairline, so a column of pictures lines up; from card size up the whole
+/// picture shows. Rounding goes on the image itself: a rounded parent only
+/// clips children to a rectangle.
+pub fn thumbnail_icon(
+    theme: &Theme,
+    imagery: Arc<RenderImage>,
+    preview: Preview,
+    edge: f32,
+) -> AnyElement {
+    let card = edge > 40.;
+    let (w, h) = if card {
+        fitted(&imagery, edge)
+    } else {
+        (edge, edge)
+    };
+    let radius = px(if card { 6. } else { 3. });
+    let picture = img(imagery)
+        .size_full()
+        .object_fit(gpui::ObjectFit::Cover)
+        .rounded(radius);
+    let mut frame = div().relative().w(px(w)).h(px(h)).child(picture);
+    if !card || matches!(preview, Preview::Document) {
+        frame = frame.child(
+            div()
+                .absolute()
+                .size_full()
+                .rounded(radius)
+                .border_1()
+                .border_color(theme.border),
+        );
+    }
+    if let (true, Preview::Video(length)) = (card, preview) {
+        frame = frame
+            .child(play_mark(edge))
+            .children(length.map(video_length));
+    }
+    div()
         .size(px(edge))
         .flex_none()
-        .object_fit(gpui::ObjectFit::Contain)
-        .rounded(px(if edge > 40. { 6. } else { 3. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(frame)
+        .into_any_element()
+}
+
+/// `imagery`'s width and height scaled to fit a square of `edge`.
+fn fitted(imagery: &RenderImage, edge: f32) -> (f32, f32) {
+    let size = imagery.size(0);
+    let (w, h) = (size.width.0.max(1) as f32, size.height.0.max(1) as f32);
+    let scale = edge / w.max(h);
+    (w * scale, h * scale)
+}
+
+/// White on a dark disc: it sits on arbitrary footage, not on the theme.
+fn play_mark(edge: f32) -> gpui::Div {
+    let disc = (edge * 0.28).clamp(18., 40.);
+    div()
+        .absolute()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(disc))
+                .rounded_full()
+                .bg(gpui::black().opacity(0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui_icon("symbols/video.svg", gpui::white().into()).size(px(disc * 0.6))),
+        )
+}
+
+/// The clip's length on the preview's bottom left: badges own the right.
+fn video_length(length: Duration) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(4.))
+        .bottom(px(4.))
+        .px_1()
+        .rounded_sm()
+        .bg(gpui::black().opacity(0.6))
+        .text_size(px(10.))
+        .line_height(px(14.))
+        .text_color(gpui::white())
+        .child(clip_length(length))
+}
+
+/// `4:07`, or `1:02:03` from an hour up.
+fn clip_length(length: Duration) -> String {
+    let secs = length.as_secs_f64().round() as u64;
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// `cell` with `badge` in its bottom-right corner, the one badge slot,
+/// ringed in the list's background so it reads on any artwork. Shape and
+/// colour both differ, so colour never works alone.
+pub fn badged(theme: &Theme, cell: AnyElement, badge: Option<Badge>, edge: f32) -> AnyElement {
+    let Some(badge) = badge else { return cell };
+    let (glyph, turn, fill) = match badge {
+        Badge::Shortcut => ("icons/arrow-up.svg", 0.125, theme.text_dim),
+        Badge::OnlineOnly => ("icons/arrow-up.svg", 0.5, theme.accent),
+        Badge::NoAccess => ("icons/minus.svg", 0., theme.danger),
+        Badge::BrokenLink => ("icons/x.svg", 0., theme.danger),
+    };
+    let disc = (edge * 0.25).clamp(9., 20.);
+    let ring = if edge > 40. { 2. } else { 1.5 };
+    div()
+        .relative()
+        .flex_none()
+        .child(cell)
+        .child(
+            div()
+                .absolute()
+                .right(px(-ring))
+                .bottom(px(-ring))
+                .size(px(disc + ring * 2.))
+                .rounded_full()
+                .bg(theme.bg)
+                .p(px(ring))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(fill)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            ui_icon(glyph, theme.bg)
+                                .size(px(disc * 0.8))
+                                .with_transformation(Transformation::rotate(percentage(turn))),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 
@@ -416,6 +560,19 @@ mod tests {
         // GPUI's BGRA byte order: blue leads on blue, red on orange.
         assert!(b[0] > b[2], "expected a blue folder, got {b:?}");
         assert!(o[2] > o[0], "expected an orange folder, got {o:?}");
+    }
+
+    #[test]
+    fn clip_lengths_read_like_a_player() {
+        assert_eq!(clip_length(Duration::from_millis(7_400)), "0:07");
+        assert_eq!(clip_length(Duration::from_secs(247)), "4:07");
+        assert_eq!(clip_length(Duration::from_secs(3_723)), "1:02:03");
+    }
+
+    #[test]
+    fn card_previews_keep_the_pictures_shape() {
+        let wide = RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(128, 64))]);
+        assert_eq!(fitted(&wide, 96.), (96., 48.));
     }
 
     #[test]

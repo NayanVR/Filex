@@ -166,6 +166,7 @@ fill now reads as dated. Filex gets there without a translucent window:
 | Glass on a custom shape (tooltip) | `ui::glass(element, theme)` |
 | Raised selection / lit edge | `ui::raised`, `ui::sheen` |
 | Dialog | `modal::{backdrop, panel, intro, glyph, title, message, buttons, button}` |
+| Keyboard focus in a dialog | `modal::button` and `SearchInput::set_tab_stop` are tab stops; the ring is `modal::focus_ring` |
 | Context menu | `menu::{overlay, panel, scroll_panel, model_row, icon_bar, icon_button, separator, heading}`; contents from `filex::context_menu` |
 | Tooltip | `tooltip::text_tooltip` |
 | Key hint | `kbd::keycap` |

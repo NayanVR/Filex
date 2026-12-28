@@ -476,11 +476,18 @@ impl Workspace {
                 ))
                 .into_any_element();
         };
+        let badge = self
+            .selection
+            .lead()
+            .and_then(|ix| self.entries.get(ix))
+            .filter(|entry| entry.path == path)
+            .and_then(|entry| entry.badge);
         let kind = FileKind::of(&name, is_dir);
         let preview = self.render_icon_cell(
             &name,
             &path,
             is_dir,
+            badge,
             if is_dir { 96. } else { 160. },
             1.,
             cx,
