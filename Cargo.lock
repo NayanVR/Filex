@@ -1706,6 +1706,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-service",
  "winresource",
+ "zbus 5.17.0",
  "zip",
 ]
 

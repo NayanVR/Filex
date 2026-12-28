@@ -33,7 +33,7 @@ jobs:
           # The update service's Windows plumbing (pipe, SCM, processes) only
           # compiles with `updater`; this also builds the filex-updater bin.
           - os: windows-latest
-            features: index-v2-lab,updater
+            features: index-v2-lab,updater,hotkey
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,13 @@ jobs:
       # suite too (fixtures, live watcher smoke tests, v2 lab tests).
       - name: Run index library tests (incl. v2 lab${{ contains(matrix.features, 'updater') && ' + update service' || '' }})
         run: cargo test --locked --no-default-features --features ${{ matrix.features }}
+      # 32-bit apps load the dialog shim too; release builds it, this keeps it
+      # compiling.
+      - name: Check the 32-bit dialog shim
+        if: matrix.os == 'windows-latest'
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo check --locked -p filex-dialog-shim --target i686-pc-windows-msvc
       # The shipped daemon builds without the lab feature: check that config
       # (dead code there fails `-D warnings`), and benches, which `cargo test`
       # doesn't build.

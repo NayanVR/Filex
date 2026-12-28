@@ -25,6 +25,9 @@ pub enum Command {
     Check,
     /// Install the verified release; checks first if none is held.
     Apply,
+    /// The app is quitting with an update ready: install it once Filex is
+    /// closed everywhere, and don't reopen it.
+    ApplyOnExit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,9 +2,9 @@
 //! the app until finished or skipped, so no file shortcut can act on a
 //! list the user can't see. Design record: `docs/design-onboarding.md`.
 
+use filex::shell_integration::Integration;
 use std::time::{Duration, Instant};
 
-use super::integration::Integration;
 use super::*;
 
 /// One screen of the flow, in order.
@@ -896,9 +896,14 @@ impl Workspace {
             .child(ui::onboarding::hero(theme, "Open your folders here?"))
             .child(ui::onboarding::lede(
                 theme,
-                "Make Filex your default file explorer: folders and drives you open \
-                 anywhere in Windows land in Filex. Places it can’t show, like Control \
-                 Panel, still open in File Explorer.",
+                if cfg!(target_os = "windows") {
+                    "Make Filex your default file explorer: folders and drives you open \
+                     anywhere in Windows land in Filex. Places it can’t show, like Control \
+                     Panel, still open in File Explorer."
+                } else {
+                    "Make Filex your default file explorer: folders you open from other \
+                     apps, and downloads you show from your browser, land in Filex."
+                },
             ))
             .child(
                 ui::onboarding::check_row(

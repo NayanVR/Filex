@@ -235,6 +235,7 @@ labels! {
     pub enum IntegrationKind {
         DefaultExplorer = "default_explorer",
         Dialogs = "dialogs",
+        WinE = "win_e",
     }
 
     /// How a Connect to Server attempt ended.
@@ -738,6 +739,7 @@ events! {
     IntegrationStatus => "integration_status" {
         default_explorer: bool,
         dialogs: bool,
+        win_e: bool,
     }
 
     /// An OS integration was switched in Settings.

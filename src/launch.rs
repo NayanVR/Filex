@@ -9,6 +9,7 @@
 //!
 //! Pure logic: no GPUI, no I/O beyond `is_dir` checks done by the caller.
 
+use crate::shell_integration::Integration;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,28 @@ pub enum Launch {
     Pick,
     /// Change the OS integration and exit without a window.
     Shell(ShellCommand),
+    /// Answer D-Bus calls without a window (Linux; the session bus runs it).
+    Serve(DesktopService),
+}
+
+/// A D-Bus service Filex provides on Linux
+/// ([`crate::shell_integration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopService {
+    /// `org.freedesktop.FileManager1`: "Show in folder".
+    FileManager,
+    /// The desktop portal's `FileChooser` backend: other apps' dialogs.
+    Portal,
+}
+
+impl DesktopService {
+    /// The flag that starts it.
+    pub fn flag(self) -> &'static str {
+        match self {
+            DesktopService::FileManager => "--file-manager-service",
+            DesktopService::Portal => "--portal-service",
+        }
+    }
 }
 
 /// Where a browsing launch should land. Serializable because it is also
@@ -44,10 +67,8 @@ pub enum Browse {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellCommand {
-    RegisterDefault,
-    UnregisterDefault,
-    RegisterDialogs,
-    UnregisterDialogs,
+    Register(Integration),
+    Unregister(Integration),
     /// Undo everything (the uninstaller's hook).
     UnregisterAll,
 }
@@ -88,12 +109,20 @@ pub fn parse(
 /// Filex's own `--` flags (only valid as the first argument).
 fn own_flag(arg: &str) -> Option<Launch> {
     let shell = |c| Some(Launch::Shell(c));
+    let serve = [DesktopService::FileManager, DesktopService::Portal]
+        .into_iter()
+        .find(|service| service.flag() == arg);
+    if let Some(service) = serve {
+        return Some(Launch::Serve(service));
+    }
     match arg {
         "--pick" => Some(Launch::Pick),
-        "--register-default" => shell(ShellCommand::RegisterDefault),
-        "--unregister-default" => shell(ShellCommand::UnregisterDefault),
-        "--register-dialogs" => shell(ShellCommand::RegisterDialogs),
-        "--unregister-dialogs" => shell(ShellCommand::UnregisterDialogs),
+        "--register-default" => shell(ShellCommand::Register(Integration::DefaultExplorer)),
+        "--unregister-default" => shell(ShellCommand::Unregister(Integration::DefaultExplorer)),
+        "--register-dialogs" => shell(ShellCommand::Register(Integration::Dialogs)),
+        "--unregister-dialogs" => shell(ShellCommand::Unregister(Integration::Dialogs)),
+        "--register-win-e" => shell(ShellCommand::Register(Integration::WinE)),
+        "--unregister-win-e" => shell(ShellCommand::Unregister(Integration::WinE)),
         "--unregister-shell" => shell(ShellCommand::UnregisterAll),
         _ => None,
     }
@@ -391,13 +420,16 @@ mod tests {
     fn own_flags_are_recognized_only_first() {
         let parse_one = |a: &str| parse(&[OsString::from(a)], &cwd(), |_| None);
         assert_eq!(parse_one("--pick"), Launch::Pick);
+        for service in [DesktopService::FileManager, DesktopService::Portal] {
+            assert_eq!(parse_one(service.flag()), Launch::Serve(service));
+        }
         assert_eq!(
             parse_one("--unregister-shell"),
             Launch::Shell(ShellCommand::UnregisterAll)
         );
         assert_eq!(
             parse_one("--register-default"),
-            Launch::Shell(ShellCommand::RegisterDefault)
+            Launch::Shell(ShellCommand::Register(Integration::DefaultExplorer))
         );
     }
 }

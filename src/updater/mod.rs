@@ -27,10 +27,13 @@ use protocol::Phase;
 pub const MANIFEST_URL: &str =
     "https://github.com/NayanVR/filex/releases/latest/download/filex-windows.json";
 
-/// Hex Ed25519 public key release artifacts are signed with (the private
-/// half is the CI secret `FILEX_SIGNING_KEY`). Rotation: FIL-12.
-pub const UPDATE_PUBLIC_KEY: &str =
-    "bfe47bb637e1f4cd98f68c236cfce1db17527c6432904e5195869a6e2903e42f";
+/// Hex Ed25519 public keys an update may be signed with; any one suffices.
+/// The first is the key in use (private half: the CI secret
+/// `FILEX_SIGNING_KEY`). A rollover key goes second, with its private half
+/// kept offline. Both halves of the procedure are in
+/// docs/design-distribution.md, "Release key".
+pub const UPDATE_PUBLIC_KEYS: &[&str] =
+    &["bfe47bb637e1f4cd98f68c236cfce1db17527c6432904e5195869a6e2903e42f"];
 
 /// The named pipe the service listens on.
 pub const PIPE_NAME: &str = r"\\.\pipe\filex-updater";
@@ -87,12 +90,14 @@ mod tests {
     }
 
     #[test]
-    fn public_key_is_a_valid_ed25519_key() {
-        let bytes: Vec<u8> = (0..UPDATE_PUBLIC_KEY.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&UPDATE_PUBLIC_KEY[i..i + 2], 16).unwrap())
-            .collect();
-        let array: [u8; 32] = bytes.as_slice().try_into().unwrap();
-        assert!(ed25519_dalek::VerifyingKey::from_bytes(&array).is_ok());
+    fn public_keys_are_valid_ed25519_keys() {
+        for key in UPDATE_PUBLIC_KEYS {
+            let bytes: Vec<u8> = (0..key.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&key[i..i + 2], 16).unwrap())
+                .collect();
+            let array: [u8; 32] = bytes.as_slice().try_into().unwrap();
+            assert!(ed25519_dalek::VerifyingKey::from_bytes(&array).is_ok());
+        }
     }
 }

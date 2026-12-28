@@ -61,17 +61,13 @@ impl WindowsEffects {
         Path::new(&root).join("System32").join("msiexec.exe")
     }
 
-    fn run_step(&self, step: &QuiesceStep, session: u32) -> Result<()> {
+    fn run_step(&self, step: &QuiesceStep, session: Option<u32>) -> Result<()> {
         match *step {
             QuiesceStep::AwaitAppExit { binary } => {
-                let exited = process::wait_for_exit_in_session(
-                    &self.install_dir,
-                    binary,
-                    session,
-                    APP_EXIT_GRACE,
-                )?;
+                let exited =
+                    process::wait_for_exit(&self.install_dir, binary, session, APP_EXIT_GRACE)?;
                 if !exited {
-                    tracing::warn!("{binary} in session {session} did not exit in time");
+                    tracing::warn!("{binary} in session {session:?} did not exit in time");
                 }
             }
             QuiesceStep::Terminate { binary } => {
@@ -126,7 +122,12 @@ impl Effects for WindowsEffects {
         }
     }
 
-    fn quiesce(&self, session: u32) -> Result<()> {
+    fn wait_app_closed(&self, timeout: Duration) -> Result<bool> {
+        let app = components::app(COMPONENTS).context("no app component registered")?;
+        process::wait_for_exit(&self.install_dir, app.binary, None, timeout)
+    }
+
+    fn quiesce(&self, session: Option<u32>) -> Result<()> {
         let mut first_error = None;
         for step in components::quiesce_plan(COMPONENTS) {
             if let Err(error) = self.run_step(&step, session) {
@@ -173,6 +174,16 @@ impl Effects for WindowsEffects {
         let app = components::app(COMPONENTS).context("no app component registered")?;
         session::launch(session, &self.install_dir.join(app.binary))
     }
+
+    fn restart_helpers(&self) -> Result<()> {
+        let helper = self.install_dir.join("filex-hotkey.exe");
+        for session in session::signed_in()? {
+            if let Err(error) = session::launch(session, &helper) {
+                tracing::warn!("starting the Win+E helper in session {session}: {error:#}");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -187,7 +198,7 @@ mod tests {
         let record = PendingInstall {
             from_version: "1.0.0".into(),
             to_version: "2.0.0".into(),
-            session: 1,
+            session: Some(1),
             requested_at: 5,
         };
         effects.write_pending(&record).unwrap();

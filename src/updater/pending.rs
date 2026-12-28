@@ -18,8 +18,10 @@ pub struct PendingInstall {
     pub from_version: String,
     /// The version being installed.
     pub to_version: String,
-    /// Windows session id of the user who clicked Restart.
-    pub session: u32,
+    /// Windows session id of the user who clicked Restart. `None` for an
+    /// install that ran because Filex was closed: nobody is waiting for a
+    /// window.
+    pub session: Option<u32>,
     /// Seconds since the Unix epoch when the install was requested.
     pub requested_at: u64,
 }
@@ -43,7 +45,8 @@ pub struct StartupAction {
 
 /// Decide what to do with a pending record. Pure — `current` is the running
 /// updater's version and `now` the Unix time. The app is relaunched whatever
-/// the outcome: the updater closed it, so it owes the user a window back.
+/// the outcome: the updater closed it, so it owes the user a window back
+/// (unless Filex was already closed when the install ran).
 pub fn startup_action(pending: &PendingInstall, current: &str, now: u64) -> StartupAction {
     let outcome = if same_version(&pending.to_version, current) {
         Outcome::Updated
@@ -56,7 +59,7 @@ pub fn startup_action(pending: &PendingInstall, current: &str, now: u64) -> Star
     // than trusted indefinitely.
     let recent = now >= pending.requested_at && now - pending.requested_at <= RELAUNCH_WINDOW_SECS;
     StartupAction {
-        relaunch: recent.then_some(pending.session),
+        relaunch: pending.session.filter(|_| recent),
         outcome,
     }
 }
@@ -86,7 +89,7 @@ mod tests {
         PendingInstall {
             from_version: "0.3.5".into(),
             to_version: to.into(),
-            session: 2,
+            session: Some(2),
             requested_at: at,
         }
     }

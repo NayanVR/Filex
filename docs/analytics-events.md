@@ -282,6 +282,7 @@ Which opt-in OS integrations are on, at launch (only on platforms that offer the
 |---|---|---|
 | `default_explorer` | bool |  |
 | `dialogs` | bool |  |
+| `win_e` | bool |  |
 
 ## `integration_changed`
 
@@ -289,7 +290,7 @@ An OS integration was switched in Settings.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `integration` | default_explorer \| dialogs |  |
+| `integration` | default_explorer \| dialogs \| win_e |  |
 | `on` | bool |  |
 | `ok` | bool |  |
 

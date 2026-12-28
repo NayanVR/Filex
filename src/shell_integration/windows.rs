@@ -38,14 +38,23 @@ const ABSENT: &str = "<absent>";
 /// only these, and only while empty: keys the user already had — even
 /// empty ones — are left exactly as they were.
 const CREATED_KEYS: &str = "CreatedKeys";
+/// The value under the per-user `Run` key that starts the Win+E helper at
+/// sign-in. Its presence *is* the setting.
+const WIN_E_RUN_VALUE: &str = "FilexHotkey";
+/// The 32-bit build of the dialog shim, next to the 64-bit one. 32-bit apps
+/// can only load a 32-bit in-proc server, and look for it under
+/// `WOW6432Node`.
+const SHIM_32: &str = "filex_dialog_shim32.dll";
 
 /// A registry subtree we read and write: `classes` plays the role of
-/// `HKCU\Software\Classes`, `app` of `HKCU\Software\Filex`. Tests point
-/// both at a scratch key so they never touch the real associations.
+/// `HKCU\Software\Classes`, `app` of `HKCU\Software\Filex`, `run` of the
+/// per-user start-up list. Tests point them all at a scratch key so they
+/// never touch the real associations.
 pub struct Hive {
     root: HKEY,
     classes: String,
     app: String,
+    run: String,
 }
 
 impl Hive {
@@ -54,6 +63,7 @@ impl Hive {
             root: HKEY_CURRENT_USER,
             classes: r"Software\Classes".into(),
             app: r"Software\Filex".into(),
+            run: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
         }
     }
 
@@ -102,11 +112,16 @@ pub fn default_explorer_writes(exe: &Path) -> Vec<Write> {
     writes
 }
 
-/// The values that load `shim` in place of the system file dialogs.
-pub fn dialog_writes(shim: &Path) -> Vec<Write> {
+/// Where a 64-bit process writes class registrations for apps of each
+/// bitness.
+const CLSID_ROOTS: [&str; 2] = ["CLSID", r"WOW6432Node\CLSID"];
+
+/// The values that load `shim` in place of the system file dialogs, for the
+/// apps that read `clsid_root`.
+pub fn dialog_writes(clsid_root: &str, shim: &Path) -> Vec<Write> {
     let mut writes = Vec::new();
     for clsid in [CLSID_FILE_OPEN_DIALOG, CLSID_FILE_SAVE_DIALOG] {
-        let server = format!(r"CLSID\{clsid}\InprocServer32");
+        let server = format!(r"{clsid_root}\{clsid}\InprocServer32");
         writes.push(write(&server, None, shim.display().to_string()));
         // Matches comdlg32's own registration.
         writes.push(write(&server, Some("ThreadingModel"), "Apartment"));
@@ -214,17 +229,49 @@ pub fn register_dialogs(hive: &Hive, shim: &Path) -> Result<()> {
             shim.display()
         );
     }
-    for w in dialog_writes(shim) {
+    let mut writes = dialog_writes(CLSID_ROOTS[0], shim);
+    // Development builds have no 32-bit shim: 32-bit apps keep the system
+    // dialog.
+    let shim_32 = shim.with_file_name(SHIM_32);
+    if shim_32.is_file() {
+        writes.extend(dialog_writes(CLSID_ROOTS[1], &shim_32));
+    }
+    for w in writes {
         set_string(hive.root, &hive.class_key(&w.key), w.name, &w.data)?;
     }
     Ok(())
 }
 
 pub fn unregister_dialogs(hive: &Hive) -> Result<()> {
-    for clsid in [CLSID_FILE_OPEN_DIALOG, CLSID_FILE_SAVE_DIALOG] {
-        delete_tree(hive.root, &hive.class_key(&format!(r"CLSID\{clsid}")))?;
+    for root in CLSID_ROOTS {
+        for clsid in [CLSID_FILE_OPEN_DIALOG, CLSID_FILE_SAVE_DIALOG] {
+            delete_tree(hive.root, &hive.class_key(&format!(r"{root}\{clsid}")))?;
+        }
     }
     Ok(())
+}
+
+/// Start `helper` (`filex-hotkey.exe`) at every sign-in.
+pub fn register_win_e(hive: &Hive, helper: &Path) -> Result<()> {
+    if !helper.is_file() {
+        bail!(
+            "the Win+E helper is missing ({}); this build does not include it",
+            helper.display()
+        );
+    }
+    let command = format!("\"{}\"", helper.display());
+    set_string(hive.root, &hive.run, Some(WIN_E_RUN_VALUE), &command)
+}
+
+pub fn unregister_win_e(hive: &Hive) -> Result<()> {
+    delete_value(hive.root, &hive.run, Some(WIN_E_RUN_VALUE))
+}
+
+pub fn win_e_enabled(hive: &Hive) -> bool {
+    matches!(
+        get_string(hive.root, &hive.run, Some(WIN_E_RUN_VALUE)),
+        Ok(Some(_))
+    )
 }
 
 pub fn status(hive: &Hive) -> Status {
@@ -250,6 +297,7 @@ pub fn status(hive: &Hive) -> Status {
     Status {
         default_explorer,
         dialogs,
+        win_e: win_e_enabled(hive),
     }
 }
 
@@ -466,6 +514,7 @@ mod tests {
                 root: HKEY_CURRENT_USER,
                 classes: format!(r"{}\Classes", self.base),
                 app: format!(r"{}\App", self.base),
+                run: format!(r"{}\Run", self.base),
             }
         }
 
@@ -618,7 +667,42 @@ mod tests {
         let missing = Path::new(r"C:\definitely\not\here\filex.exe");
         assert!(register_default(&scratch.hive(), missing).is_err());
         assert!(register_dialogs(&scratch.hive(), missing).is_err());
+        assert!(register_win_e(&scratch.hive(), missing).is_err());
         assert!(!scratch.exists("Directory"));
+    }
+
+    #[test]
+    fn win_e_registration_round_trips() {
+        let scratch = Scratch::new();
+        let hive = scratch.hive();
+        let dir = tempfile::tempdir().unwrap();
+        let helper = fake_exe(&dir, "filex-hotkey.exe");
+        assert!(!status(&hive).win_e);
+        register_win_e(&hive, &helper).unwrap();
+        assert!(status(&hive).win_e);
+        assert_eq!(
+            get_string(hive.root, &hive.run, Some(WIN_E_RUN_VALUE)).unwrap(),
+            Some(format!("\"{}\"", helper.display()))
+        );
+        unregister_win_e(&hive).unwrap();
+        assert!(!status(&hive).win_e);
+    }
+
+    #[test]
+    fn the_32_bit_shim_is_registered_for_32_bit_apps_when_it_ships() {
+        let scratch = Scratch::new();
+        let hive = scratch.hive();
+        let dir = tempfile::tempdir().unwrap();
+        let shim = fake_exe(&dir, "filex_dialog_shim.dll");
+        let key = format!(r"WOW6432Node\CLSID\{CLSID_FILE_OPEN_DIALOG}\InprocServer32");
+        register_dialogs(&hive, &shim).unwrap();
+        assert!(!scratch.exists(&key), "no 32-bit build, nothing to load");
+
+        let shim_32 = fake_exe(&dir, SHIM_32);
+        register_dialogs(&hive, &shim).unwrap();
+        assert_eq!(scratch.get(&key, None), Some(shim_32.display().to_string()));
+        unregister_dialogs(&hive).unwrap();
+        assert!(!scratch.exists(&key));
     }
 
     #[test]

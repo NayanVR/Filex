@@ -20,6 +20,7 @@ fn main() {
     let cwd = std::env::current_dir().unwrap_or_default();
     match filex::launch::parse(&args, &cwd, filex::launch::known_folder) {
         Launch::Shell(command) => std::process::exit(workspace::run_shell_command(command)),
+        Launch::Serve(service) => std::process::exit(workspace::run_desktop_service(service)),
         Launch::Pick => workspace::run_picker(),
         Launch::Browse(Browse::Foreign(args)) => workspace::hand_to_system_explorer(&args),
         Launch::Browse(browse) => workspace::run(browse),

@@ -60,6 +60,26 @@
                 KeyPath="yes" />
           </Component>
 
+          <!-- The same shim for 32-bit apps, which cannot load the 64-bit
+               one. Same rules: inert until registered per user. -->
+          <Component Id="FilexDialogShim32" Guid="*" Win64="yes">
+            <File
+                Id="FilexDialogShim32Dll"
+                Name="filex_dialog_shim32.dll"
+                Source="$(var.CargoTargetBinDir)\filex_dialog_shim32.dll"
+                KeyPath="yes" />
+          </Component>
+
+          <!-- The Win+E helper. Nothing starts it until the user turns it on
+               in Settings > Integration (a per-user Run entry). -->
+          <Component Id="FilexHotkey" Guid="*" Win64="yes">
+            <File
+                Id="FilexHotkeyExe"
+                Name="filex-hotkey.exe"
+                Source="$(var.CargoTargetBinDir)\filex-hotkey.exe"
+                KeyPath="yes" />
+          </Component>
+
           <!-- The privacy page's crash-report choice. The app reads it once,
                when it creates its settings file (settings::installer), so
                silent updates rewriting the default never override a later
@@ -157,6 +177,8 @@
       <ComponentRef Id="FilexIndexd" />
       <ComponentRef Id="FilexUpdater" />
       <ComponentRef Id="FilexDialogShim" />
+      <ComponentRef Id="FilexDialogShim32" />
+      <ComponentRef Id="FilexHotkey" />
       <ComponentRef Id="FilexStartMenuShortcut" />
     </Feature>
 

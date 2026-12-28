@@ -39,7 +39,7 @@ pub(crate) use platform::open_with_default_app;
 use platform::{
     AppChoice, OPEN_WITH_OTHER, open_terminal, open_with_app, open_with_choices, open_with_dialog,
 };
-pub use startup::{hand_to_system_explorer, run_shell_command};
+pub use startup::{hand_to_system_explorer, run_desktop_service, run_shell_command};
 use state::*;
 
 actions!(

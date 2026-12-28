@@ -1,16 +1,11 @@
-//! Settings › Integration: the opt-in "default file explorer" and "system
-//! Open/Save dialogs" switches. Their truth lives in the OS (registry on
-//! Windows), not in the settings file, so every read and write goes
+//! Settings › Integration: the opt-in "default file explorer", "system
+//! Open/Save dialogs" and Win+E switches. Their truth lives in the OS
+//! (registry on Windows, XDG files on Linux), not in the settings file, so
+//! every read and write goes
 //! through `filex::shell_integration` on the background executor.
 
 use super::*;
-use filex::shell_integration as shell;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Integration {
-    DefaultExplorer,
-    Dialogs,
-}
+use filex::shell_integration::{self as shell, Integration};
 
 impl Workspace {
     /// Re-read what is registered. Called when the Integration page opens
@@ -35,14 +30,10 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let exe = std::env::current_exe()?;
-                    match (which, on) {
-                        (Integration::DefaultExplorer, true) => shell::register_default(&exe),
-                        (Integration::DefaultExplorer, false) => shell::unregister_default(),
-                        (Integration::Dialogs, true) => {
-                            shell::register_dialogs(&shell::dialog_shim_path(&exe))
-                        }
-                        (Integration::Dialogs, false) => shell::unregister_dialogs(),
+                    if on {
+                        shell::register(which, &std::env::current_exe()?)
+                    } else {
+                        shell::unregister(which)
                     }
                 })
                 .await;
@@ -50,6 +41,7 @@ impl Workspace {
                 integration: match which {
                     Integration::DefaultExplorer => ev::IntegrationKind::DefaultExplorer,
                     Integration::Dialogs => ev::IntegrationKind::Dialogs,
+                    Integration::WinE => ev::IntegrationKind::WinE,
                 },
                 on,
                 ok: result.is_ok(),
@@ -69,43 +61,61 @@ impl Workspace {
     pub(super) fn render_integration(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let support = shell::support();
         let status = self.integration_status.unwrap_or_default();
-        let mut group = ui::settings_pane::group(theme);
-        if support.default_explorer {
-            group = group.child(
-                ui::settings_pane::toggle_row(
-                    theme,
-                    "default-explorer",
-                    "Default file explorer",
+        let windows = cfg!(target_os = "windows");
+        let rows = [
+            (
+                Integration::DefaultExplorer,
+                support.default_explorer,
+                status.default_explorer,
+                "default-explorer",
+                "Default file explorer",
+                if windows {
                     "Open folders and drives in filex instead of File Explorer. \
-                     Places filex can't show, like Control Panel, still open in File Explorer.",
-                    status.default_explorer,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_integration(
-                        Integration::DefaultExplorer,
-                        !status.default_explorer,
-                        cx,
-                    );
-                })),
-            );
-        }
-        if support.dialogs {
-            group = group.child(
-                ui::settings_pane::toggle_row(
-                    theme,
-                    "system-dialogs",
-                    "Use filex for Open and Save dialogs (experimental)",
+                     Places filex can't show, like Control Panel, still open in File Explorer."
+                } else {
+                    "Open folders in filex, and show downloads from your browser in filex."
+                },
+            ),
+            (
+                Integration::WinE,
+                support.win_e,
+                status.win_e,
+                "win-e",
+                "Open filex with Win+E",
+                "Runs a small helper in the background that watches for this shortcut. \
+                 While an app running as administrator is in front, Win+E still opens \
+                 File Explorer.",
+            ),
+            (
+                Integration::Dialogs,
+                support.dialogs,
+                status.dialogs,
+                "system-dialogs",
+                "Use filex for Open and Save dialogs (experimental)",
+                if windows {
                     "Other apps show filex when you open or save a file. Apps that add their \
                      own controls to the dialog, and apps running as administrator, keep the \
-                     standard dialog.",
-                    status.dialogs,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_integration(Integration::Dialogs, !status.dialogs, cx);
-                })),
+                     standard dialog."
+                } else {
+                    "Apps that ask the desktop for a file dialog show filex. Needs \
+                     xdg-desktop-portal 1.20 or newer; older versions keep the standard dialog."
+                },
+            ),
+        ];
+        let mut group = ui::settings_pane::group(theme);
+        let mut any = false;
+        for (which, supported, on, id, title, description) in rows {
+            if !supported {
+                continue;
+            }
+            any = true;
+            group = group.child(
+                ui::settings_pane::toggle_row(theme, id, title, description, on).on_click(
+                    cx.listener(move |this, _, _, cx| this.set_integration(which, !on, cx)),
+                ),
             );
         }
-        if !support.default_explorer && !support.dialogs {
+        if !any {
             group = group.child(ui::settings_pane::note(
                 theme,
                 "Not available on this platform yet.",

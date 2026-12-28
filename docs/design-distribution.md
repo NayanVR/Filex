@@ -281,7 +281,7 @@ Ordered so each block is independently testable and lands one concern.
    tests + a live CLI run); YAML parses; builds under both feature sets.
    **Runs on GitHub's runners** once pushed — the actual release, the
    `updater`-on Windows compile, and the MSI round-trip happen there, not
-   on the Mac. Single-arch macOS (arm64) for now; Intel/universal deferred.
+   on the Mac. Universal (arm64 + x86_64) since 2026-12-28.
 
 6. **Linux tarball. — DONE 2026-08-01** (folded into `release.yml`'s
    `linux` job): builds `filex`, packages `filex-*-linux-x86_64.tar.gz`,
@@ -298,6 +298,33 @@ Ordered so each block is independently testable and lands one concern.
 - **Update cadence:** **check on launch only**, no timer; `minimum_version`
   present in the schema but **not enforced** in v1.
 
+## Release key
+
+Clients accept an update signed by **any** key in
+`updater::UPDATE_PUBLIC_KEYS` (FIL-12).
+
+| Key | Private half |
+| --- | --- |
+| Current (first in the list) | GitHub Actions secret `FILEX_SIGNING_KEY`, nowhere else. GitHub never shows it again |
+| Rollover (second in the list) | Offline only (password manager plus one printed or USB copy). Never in CI, the repo, or a chat |
+
+**Setting up the rollover key (once, by the owner):** run
+`cargo run --no-default-features --bin filex-sign -- keygen` on a trusted
+machine, store the private half offline, add the public half to
+`UPDATE_PUBLIC_KEYS`, and ship a release. Only copies updated to that release
+or later can follow a rotation, so the sooner the better.
+
+**If the current key leaks or is lost:**
+
+1. Put the rollover private key into `FILEX_SIGNING_KEY`.
+2. In `UPDATE_PUBLIC_KEYS`, remove the old key, move the rollover key first,
+   and add a fresh rollover key second.
+3. Release. Installed copies accept it through their second key, and from then
+   on reject the old one.
+4. Copies that have not updated yet still trust the old key. A leaked key alone
+   is not enough to reach them: the manifest URL is this repository's
+   releases, so check that the GitHub account is safe too.
+
 ## Open items
 
 - **Manifest hosting — DECIDED:** GitHub Releases, fetched at the stable
@@ -306,13 +333,12 @@ Ordered so each block is independently testable and lands one concern.
 - **Network failure handling:** the on-launch check currently fails silent
   and retries next launch (no backoff), which is the intended default;
   revisit only if a flaky-network case argues otherwise.
-- **macOS arch:** release builds arm64 only (single runner arch); an
-  Intel/universal build is deferred until there's demand.
+- **macOS arch — DONE 2026-12-28:** one universal (arm64 + x86_64) bundle,
+  so the cask and the manifest stay a single download (FIL-18).
 - **Windows UI↔service update status — DONE 2026-10-14** via the
   `filex-updater` service and its pipe ([design-updater.md](design-updater.md)).
-- **Ed25519 key management:** exact storage (CI secret store), and a
-  rotation story if the key is ever compromised (embed a second/rollover
-  public key?).
+- **Ed25519 key management — DECIDED 2026-12-28**, see "Release key" below.
+  Still to do: generate and embed the rollover key.
 - **First SmartScreen mitigation (optional):** unsigned MSI reputation
   builds slowly with download volume; if the first-install wall becomes a
   real drop-off, Azure Trusted Signing (~$120/yr) is the pre-decided

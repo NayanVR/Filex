@@ -23,7 +23,7 @@ index-v2-lab = []
 app = [
   "dep:gpui", "dep:gpui_platform", "dep:futures", "dep:image", "dep:resvg", "dep:ureq",
   "dep:objc2", "dep:objc2-app-kit", "dep:objc2-quick-look-ui",
-  "dep:raw-window-handle", "dep:windows-core", "updater",
+  "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey",
   "windows/Win32_Graphics_Gdi", "windows/Win32_System_Com",
   "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Ole",
   "windows/Win32_System_JobObjects", "windows/Win32_System_SystemServices",
@@ -47,6 +47,12 @@ updater = [
   "windows/Win32_System_Environment", "windows/Win32_System_IO", "windows/Win32_System_Pipes",
   "windows/Win32_System_RemoteDesktop", "windows/Win32_System_Services",
   "windows/Win32_System_Threading",
+]
+# The Win+E helper (`filex-hotkey`, Windows): a keyboard hook in its own
+# process. See docs/design-default-explorer.md.
+hotkey = [
+  "windows/Win32_System_LibraryLoader", "windows/Win32_System_Threading",
+  "windows/Win32_UI_Input_KeyboardAndMouse", "windows/Win32_UI_WindowsAndMessaging",
 ]
 # Analytics: PostHog product analytics + error tracking, UI process only.
 # This is the *only* telemetry transport. It is a *build-time* gate, not a
@@ -138,6 +144,12 @@ name = "filex-updater"
 path = "src/bin/filex-updater.rs"
 required-features = ["updater"]
 
+# The opt-in Win+E helper. Prints an error and exits off Windows.
+[[bin]]
+name = "filex-hotkey"
+path = "src/bin/filex-hotkey.rs"
+required-features = ["hotkey"]
+
 [[bin]]
 name = "filex-index-lab"
 path = "src/bin/filex-index-lab.rs"
@@ -212,6 +224,13 @@ libc = "0.2"
 libc = "0.2"
 # Freedesktop trash with list/restore (undo) via os_limited.
 trash = "5.2.6"
+# "Show in folder" and the Open/Save portal backend (shell_integration).
+# Keep to the major version GPUI's Linux platform already links.
+zbus = { version = "5.17", optional = true }
+
+# The Linux D-Bus service's tests run on macOS too.
+[target.'cfg(unix)'.dev-dependencies]
+zbus = { version = "5.17", features = ["p2p"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = { version = "0.62", optional = true }

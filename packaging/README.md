@@ -37,6 +37,8 @@ Optional supervisors:
   `filex.png`. After putting `filex` on your `PATH`, copy them to
   `~/.local/share/applications/dev.filex.app.desktop` and
   `~/.local/share/icons/hicolor/256x256/apps/filex.png` respectively.
+  To open folders and "Show in folder" links in Filex, use Settings ›
+  Integration or `filex --register-default` (undo: `filex --unregister-shell`).
 - macOS: copy `launchd/dev.filex.indexd.plist` into `~/Library/LaunchAgents/`,
   adjust the application path if necessary, and load it with
   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.filex.indexd.plist`.

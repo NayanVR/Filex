@@ -46,6 +46,7 @@ pub(super) fn track_launch(
             fa::track(ev::IntegrationStatus {
                 default_explorer: status.default_explorer,
                 dialogs: status.dialogs,
+                win_e: status.win_e,
             });
         });
     }

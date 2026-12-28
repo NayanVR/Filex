@@ -4,7 +4,7 @@
 //!
 //! * `filex-sign keygen`
 //!   Prints a fresh Ed25519 keypair. **Run once, locally.** Embed the
-//!   public key in the shipping binaries (the `UPDATE_PUBLIC_KEY` /
+//!   public key in the shipping binaries (`updater::UPDATE_PUBLIC_KEYS` /
 //!   manifest-URL constants) and store the private key as the CI secret
 //!   `FILEX_SIGNING_KEY`. The private key must never enter the repo.
 //!
