@@ -23,7 +23,7 @@ index-v2-lab = []
 app = [
   "dep:gpui", "dep:gpui_platform", "dep:futures", "dep:image", "dep:resvg", "dep:ureq",
   "dep:objc2", "dep:objc2-app-kit", "dep:objc2-quick-look-ui",
-  "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey",
+  "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey", "remote",
   "windows/Win32_Graphics_Gdi", "windows/Win32_System_Com",
   "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Ole",
   "windows/Win32_System_JobObjects", "windows/Win32_System_SystemServices",
@@ -54,6 +54,9 @@ hotkey = [
   "windows/Win32_System_LibraryLoader", "windows/Win32_System_Threading",
   "windows/Win32_UI_Input_KeyboardAndMouse", "windows/Win32_UI_WindowsAndMessaging",
 ]
+# SFTP and FTP(S) folders (docs/design-remote-fs.md), UI process only: the
+# daemon never talks to a server.
+remote = ["dep:ssh2", "dep:suppaftp", "dep:keyring", "dep:ring", "dep:base64", "dep:webpki-roots", "dep:tempfile"]
 # Analytics: PostHog product analytics + error tracking, UI process only.
 # This is the *only* telemetry transport. It is a *build-time* gate, not a
 # consent gate: the filex-indexd daemon and the updater service must never
@@ -118,6 +121,21 @@ resvg = { version = "0.45.1", default-features = false, optional = true }
 # HTTP for update checks and, with `analytics`, the PostHog transport
 # (UI process only; the daemon has no external network transport).
 ureq = { version = "2.10", optional = true }
+# SFTP over libssh2, with its own OpenSSL (built from source: needs perl and a
+# C compiler) so no system library is required. Synchronous, like the rest of
+# the app: no async runtime.
+ssh2 = { version = "0.9.7", features = ["vendored-openssl"], optional = true }
+# FTP and FTPS on the rustls stack ureq already brings.
+suppaftp = { version = "13.1", default-features = false, features = ["rustls-ring", "deprecated"], optional = true }
+# Saved passwords: macOS Keychain, Windows Credential Manager, Secret Service.
+keyring = { version = "4.2", optional = true }
+# The public certificate authorities, as ureq has them, for FTPS.
+webpki-roots = { version = "1", optional = true }
+# Hashed `known_hosts` names (HMAC-SHA1) and key fingerprints.
+ring = { version = "0.17", optional = true }
+base64 = { version = "0.22", optional = true }
+# Where a file rests on its way from one server to another.
+tempfile = { version = "3.27.0", optional = true }
 # Cross-platform resident-set-size query for the memory measurement
 # (analytics feature only); tiny, no transitive deps beyond the OS.
 memory-stats = "1.2"
@@ -233,6 +251,8 @@ zbus = { version = "5.17", optional = true }
 zbus = { version = "5.17", features = ["p2p"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Without this libssh2 uses WinCNG, which has no Ed25519 host or user keys.
+ssh2 = { version = "0.9.7", features = ["openssl-on-win32"], optional = true }
 windows-core = { version = "0.62", optional = true }
 # `IIterable<IStorageItem>` for the Share sheet (not re-exported by `windows`).
 windows-collections = { version = "0.3", optional = true }

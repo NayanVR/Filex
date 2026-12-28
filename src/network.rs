@@ -306,7 +306,7 @@ impl GvfsMount {
 }
 
 /// Percent-encode everything but RFC 3986 unreserved characters.
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -320,7 +320,7 @@ fn percent_encode(text: &str) -> String {
 
 /// Decode `%XX` escapes as UTF-8. `None` for a malformed escape or bytes
 /// that aren't UTF-8, so a garbled URL is rejected rather than guessed at.
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

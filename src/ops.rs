@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::listing::display_path;
 use crate::tags::Tag;
 
 /// Shared handle between a running operation and the UI: byte-level
@@ -45,7 +46,9 @@ impl OpProgress {
     }
 
     /// Bytes the whole operation will process (for [`fraction`](Self::fraction)).
+    /// Starts over: in a batch, each item counts from zero.
     pub(crate) fn set_total(&self, total: u64) {
+        self.copied.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
     }
 
@@ -133,6 +136,17 @@ impl FileOp {
     }
 }
 
+/// Whether something is at `path`, on this computer or a server. A server
+/// that doesn't answer counts as free: the operation itself will say why.
+pub fn is_taken(path: &Path) -> bool {
+    #[cfg(feature = "remote")]
+    if crate::remote::is_remote(path) {
+        return crate::remote::exists(path).unwrap_or(false);
+    }
+    // symlink_metadata: a dangling symlink still takes the name.
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// First free "name 2.ext"-style variant of an occupied destination
 /// (Finder's convention). Counts up from 2; multi-part extensions
 /// split at the last dot ("x.tar.gz" → "x.tar 2.gz"), same as Finder.
@@ -151,7 +165,7 @@ pub fn next_free_name(dest: &Path) -> Result<PathBuf> {
             None => format!("{stem} {n}"),
         };
         let candidate = parent.join(name);
-        if std::fs::symlink_metadata(&candidate).is_err() {
+        if !is_taken(&candidate) {
             return Ok(candidate);
         }
     }
@@ -218,8 +232,8 @@ impl AppliedOp {
     /// Short human label for notices ("renamed x", "undid move").
     pub fn describe(&self) -> String {
         match self {
-            Self::Moved { to, .. } => format!("moved to {}", to.display()),
-            Self::Copied { to, .. } => format!("copied to {}", to.display()),
+            Self::Moved { to, .. } => format!("moved to {}", display_path(to)),
+            Self::Copied { to, .. } => format!("copied to {}", display_path(to)),
             Self::Renamed { from, to } => format!(
                 "renamed {} to {}",
                 from.file_name().unwrap_or_default().to_string_lossy(),
@@ -247,6 +261,10 @@ pub fn apply(op: &FileOp) -> Result<AppliedOp> {
 /// removes its partial destination; a canceled cross-device move also
 /// leaves the source untouched. Blocking — background executor.
 pub fn apply_with_progress(op: &FileOp, progress: &OpProgress) -> Result<AppliedOp> {
+    #[cfg(feature = "remote")]
+    if crate::remote::transfer::handles(op) {
+        return crate::remote::transfer::apply(op, progress);
+    }
     match op {
         FileOp::Move { from, to } => {
             ensure_target_free(to)?;
@@ -258,7 +276,7 @@ pub fn apply_with_progress(op: &FileOp, progress: &OpProgress) -> Result<Applied
         }
         FileOp::Copy { from, to } => {
             ensure_target_free(to)?;
-            progress.total.store(tree_size(from)?, Ordering::Relaxed);
+            progress.set_total(tree_size(from)?);
             if let Err(err) = copy_recursively(from, to, progress) {
                 remove_any(to);
                 return Err(err);
@@ -311,6 +329,10 @@ pub fn undo_batch(batch: &[AppliedOp]) -> Result<()> {
 /// `remove_file`. Callers confirm with the user first and run this off
 /// the UI thread.
 pub fn delete_permanently(path: &Path) -> Result<()> {
+    #[cfg(feature = "remote")]
+    if crate::remote::is_remote(path) {
+        return crate::remote::transfer::delete(path);
+    }
     let meta =
         std::fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     let removed = if meta.is_dir() {
@@ -327,6 +349,10 @@ pub fn delete_permanently(path: &Path) -> Result<()> {
 /// executor. Undoing a copy removes the copy (delete-to-trash will
 /// soften this in a later slice).
 pub fn undo(applied: &AppliedOp) -> Result<()> {
+    #[cfg(feature = "remote")]
+    if let Some(undone) = crate::remote::transfer::undo(applied) {
+        return undone;
+    }
     match applied {
         AppliedOp::Moved { from, to } => {
             ensure_target_free(from)?;
@@ -401,7 +427,7 @@ impl Journal {
 
 /// The destination of a rename: same parent, new file name. Rejects
 /// names that are empty or contain path separators.
-fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf> {
+pub(crate) fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf> {
     if new_name.is_empty() {
         bail!("name can't be empty");
     }
@@ -413,8 +439,7 @@ fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf> {
 }
 
 fn ensure_target_free(to: &Path) -> Result<()> {
-    // symlink_metadata: a dangling symlink at the target still blocks.
-    if std::fs::symlink_metadata(to).is_ok() {
+    if is_taken(to) {
         bail!("{} already exists", to.display());
     }
     Ok(())
@@ -427,7 +452,7 @@ fn move_path(from: &Path, to: &Path, progress: &OpProgress) -> Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-            progress.total.store(tree_size(from)?, Ordering::Relaxed);
+            progress.set_total(tree_size(from)?);
             if let Err(err) = copy_recursively(from, to, progress) {
                 remove_any(to);
                 return Err(err);

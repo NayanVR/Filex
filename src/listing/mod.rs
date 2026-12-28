@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 
+use crate::remote::{self, RemotePath};
 use crate::settings::{GroupBy, SortBy, SortSettings};
 
 mod badge;
@@ -51,7 +52,14 @@ fn is_hidden_entry(name: &str, metadata: Option<&std::fs::Metadata>) -> bool {
 /// metadata cannot be read are skipped rather than failing the whole
 /// listing. One stat per entry is deliberate: browse directories are
 /// small, and the search index never stats (see docs/roadmap.md).
+///
+/// A server's folder is asked for over its session.
 pub fn read_dir_sorted(path: &Path, sort: &SortSettings) -> Result<Vec<Entry>> {
+    if remote::is_remote(path) {
+        let mut entries = remote::list_dir(path)?;
+        sort_entries(&mut entries, sort);
+        return Ok(entries);
+    }
     let mut entries: Vec<Entry> = open_dir(path)?
         .filter_map(|dirent| {
             let dirent = dirent.ok()?;
@@ -95,7 +103,7 @@ pub fn sort_needs_metadata(sort: &SortSettings) -> bool {
 /// mtime unknown, and only dotfiles count as hidden until [`backfill`].
 pub fn read_dir_names(path: &Path, sort: &SortSettings) -> Result<Listing> {
     debug_assert!(!sort_needs_metadata(sort));
-    if cfg!(windows) {
+    if cfg!(windows) || remote::is_remote(path) {
         return Ok(Listing {
             entries: read_dir_sorted(path, sort)?,
             complete: true,
@@ -386,6 +394,9 @@ pub fn display_path(path: &Path) -> String {
     if crate::drives::is_this_pc(path) {
         return crate::drives::THIS_PC_LABEL.to_string();
     }
+    if let Some(place) = RemotePath::of(path) {
+        return place.url();
+    }
     plain_path(path).to_string_lossy().into_owned()
 }
 
@@ -406,6 +417,9 @@ pub fn plain_path(path: &Path) -> std::borrow::Cow<'_, Path> {
 pub fn location_label(path: &Path) -> String {
     if crate::drives::is_this_pc(path) {
         return display_path(path);
+    }
+    if let Some(place) = RemotePath::of(path).filter(RemotePath::is_root) {
+        return place.server.label();
     }
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
