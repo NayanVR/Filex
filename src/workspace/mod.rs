@@ -81,6 +81,7 @@ actions!(
         ToggleMagic,
         ApplyPlan,
         CopyAsPath,
+        AddToShelf,
         ShowProperties,
         MenuPrev,
         MenuNext,
@@ -113,6 +114,30 @@ struct DragItems {
 }
 
 impl DragItems {
+    /// A drag of `paths` (with whether each is a folder) that shows `lead`'s
+    /// name and icon; `None` when there is nothing to drag.
+    fn new(
+        paths: Vec<PathBuf>,
+        dirs: Vec<bool>,
+        (name, is_dir): (String, bool),
+        theme: Theme,
+    ) -> Option<Self> {
+        let label: SharedString = match paths.as_slice() {
+            [] => return None,
+            [one] => leaf(one).into(),
+            many => format!("{} items", many.len()).into(),
+        };
+        Some(Self {
+            paths,
+            dirs,
+            label,
+            is_dir,
+            name,
+            theme,
+            position: Point::default(),
+        })
+    }
+
     fn at(mut self, position: Point<Pixels>) -> Self {
         self.position = position;
         self
@@ -708,6 +733,10 @@ struct Workspace {
     /// In-flight copy/move jobs (renames and deletes are instant and
     /// never appear here).
     jobs: Vec<Job>,
+    /// Files gathered to act on together, oldest first.
+    shelf: Vec<shelf::ShelfItem>,
+    /// Files are being dragged over the window, from here or another app.
+    dragging_files: bool,
     next_job_id: u64,
     /// Open context menu, if any.
     context_menu: Option<ContextMenu>,
@@ -863,6 +892,7 @@ mod servers;
 mod services;
 #[cfg(target_os = "macos")]
 mod share_macos;
+mod shelf;
 #[cfg(target_os = "windows")]
 mod shell_windows;
 mod shortcuts;
@@ -1083,6 +1113,8 @@ impl Workspace {
             conflict: None,
             prompt_return: None,
             jobs: Vec::new(),
+            shelf: Vec::new(),
+            dragging_files: false,
             next_job_id: 0,
             context_menu: None,
             menu_serial: 0,

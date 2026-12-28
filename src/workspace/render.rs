@@ -834,6 +834,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CopyAsPath, _window, cx| {
                 this.copy_as_path_action(cx);
             }))
+            .on_action(cx.listener(|this, _: &AddToShelf, _window, cx| {
+                this.add_selected_to_shelf(cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowProperties, window, cx| {
                 this.properties_action(window, cx);
             }))
@@ -952,9 +955,15 @@ impl Render for Workspace {
                     }
                 },
             ))
+            .on_drag_move(cx.listener(
+                |this, _: &gpui::DragMoveEvent<ExternalPaths>, _window, cx| {
+                    this.files_dragged(cx);
+                },
+            ))
             // A filex drag that leaves the window becomes an OS file drag.
             .on_drag_move(cx.listener(
                 |this, event: &gpui::DragMoveEvent<DragItems>, window, cx| {
+                    this.files_dragged(cx);
                     if !platform::hands_off_drags() {
                         return;
                     }
@@ -1043,6 +1052,7 @@ impl Render for Workspace {
                             ),
                     ),
             )
+            .children(self.render_shelf(cx))
             .children(self.render_jobs(cx))
             .children(self.render_update_banner(cx))
             .children(self.render_picker_bar(window, cx))

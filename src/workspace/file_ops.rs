@@ -47,6 +47,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.follow_filing(applied, undo, cx);
+        for op in applied {
+            shelf::follow(&mut self.shelf, op, undo);
+        }
         if self.settings.read(cx).settings().folder_icons.is_empty() {
             return;
         }
@@ -345,9 +348,6 @@ impl Workspace {
     /// so the drag preview can paint itself without a context.
     fn drag_items(&self, ix: usize, theme: Theme) -> Option<DragItems> {
         let paths = self.drag_source_paths(ix);
-        if paths.is_empty() {
-            return None;
-        }
         let dirs: Vec<bool> = self
             .drag_source_indices(ix)
             .into_iter()
@@ -357,24 +357,7 @@ impl Workspace {
             .path_at(ix)
             .map(|(_, name)| (name, self.is_dir_at(ix)))
             .unwrap_or_default();
-        let label: SharedString = match paths.as_slice() {
-            [one] => one
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-                .into(),
-            many => format!("{} items", many.len()).into(),
-        };
-        Some(DragItems {
-            paths,
-            dirs,
-            label,
-            is_dir: lead_dir,
-            name,
-            theme,
-            position: Point::default(),
-        })
+        DragItems::new(paths, dirs, (name, lead_dir), theme)
     }
 
     /// A filex drag left for another app: end the in-app drag and hand

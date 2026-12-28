@@ -631,6 +631,7 @@ impl Workspace {
                     self.unpin_favorite(&path, cx);
                 }
             }
+            Command::AddToShelf => self.add_selected_to_shelf(cx),
             Command::CompressToZip => self.compress_selected(cx),
             Command::CopyAsPath => self.copy_selected_paths(cx),
             Command::IndexFolder => {
@@ -760,12 +761,17 @@ impl Workspace {
 
     /// Share the selected files through the OS share sheet (Windows, macOS).
     fn share_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = self
-            .selected_paths()
-            .into_iter()
-            .map(|(p, _)| p)
-            .filter(|p| !p.is_dir())
-            .collect();
+        let paths = self.selected_paths().into_iter().map(|(p, _)| p).collect();
+        self.share_paths(paths, window, cx);
+    }
+
+    pub(super) fn share_paths(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        paths.retain(|path| !path.is_dir());
         if paths.is_empty()
             || !self.validate_search_paths(&paths, cx)
             || self.refuse_on_server(&paths, "Sharing", cx)

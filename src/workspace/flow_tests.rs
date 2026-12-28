@@ -574,6 +574,33 @@ mod pictures {
 
     #[test]
     #[ignore = "writes pictures for a person to look at"]
+    fn shelf() {
+        let mut studio = Studio::open();
+        let item = |path: &str, is_dir| shelf::ShelfItem {
+            path: Path::new("/Users/sam").join(path),
+            is_dir,
+        };
+        studio.show(|ws, _, _| {
+            ws.shelf = vec![
+                item("Downloads/Invoice-2026-12.pdf", false),
+                item("Desktop/Screenshot 14.02.11.png", false),
+                item("Documents/Client", true),
+                item("Documents/Lease renewal with a long name.docx", false),
+            ];
+        });
+        studio.shoot("shelf-dark.png".into());
+        studio.show(|_, _, cx| {
+            cx.set_global(Theme::resolve(
+                ThemeMode::Light,
+                WindowAppearance::Dark,
+                AccentColor::Default,
+            ));
+        });
+        studio.shoot("shelf-light.png".into());
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
     fn tour() {
         let mut studio = Studio::open();
         studio.show(|ws, window, cx| {
@@ -741,6 +768,89 @@ fn files_go_where_ones_like_them_went(cx: &mut TestAppContext) {
         ws.selection.select_one(0);
         ws.activate_selected(window, cx);
         assert!(ws.context_menu.is_some());
+    });
+}
+
+/// Files gathered from two folders are moved together to a third, as one
+/// action, and the shelf empties; copying keeps them for the next folder.
+#[gpui::test]
+fn the_shelf_gathers_files_and_puts_them_down_together(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["one/a.txt", "two/b.txt", "two/c.txt", "out/", "more/"]);
+    let (workspace, cx) = open(&home, cx);
+    let shelf = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            let names: Vec<String> = ws.shelf.iter().map(|item| leaf(&item.path)).collect();
+            names.join(" ")
+        })
+    };
+    workspace.update(cx, |ws, cx| ws.load_dir(&home.join("one"), cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |ws, window, cx| {
+        window.focus(&ws.focus_handle, cx);
+        ws.selection.select_one(0);
+    });
+    cx.simulate_keystrokes("s");
+    assert_eq!(shelf(cx), "a.txt");
+    assert!(cx.debug_bounds("shelf").is_some());
+    workspace.update(cx, |ws, cx| {
+        let two = home.join("two");
+        ws.add_to_shelf(vec![two.join("b.txt"), two.join("gone.txt")], cx);
+        ws.add_to_shelf(vec![two.join("b.txt")], cx);
+        ws.navigate(home.join("more"), NavVia::Other, cx);
+        ws.shelf_to_here(ClipMode::Copy, cx);
+    });
+    assert_eq!(shelf(cx), "a.txt b.txt");
+    assert!(home.join("one/a.txt").exists());
+    // `b.txt` landed on the shelf after the copy above was asked for.
+    assert_eq!(names(&workspace, cx), ["a.txt"]);
+
+    workspace.update(cx, |ws, cx| {
+        ws.navigate(home.join("out"), NavVia::Other, cx);
+        ws.shelf_to_here(ClipMode::Cut, cx);
+    });
+    assert_eq!(shelf(cx), "");
+    assert_eq!(names(&workspace, cx), ["a.txt", "b.txt"]);
+    assert!(cx.debug_bounds("shelf").is_none());
+    workspace.update(cx, |ws, cx| ws.undo_last(cx));
+    cx.run_until_parked();
+    assert!(home.join("one/a.txt").exists() && home.join("two/b.txt").exists());
+
+    // Nowhere to put anything down on a page that isn't a folder.
+    workspace.update(cx, |ws, cx| {
+        ws.add_to_shelf(vec![home.join("two/c.txt")], cx);
+        ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.shelf_to_here(ClipMode::Cut, cx));
+    assert_eq!(shelf(cx), "c.txt");
+}
+
+/// Dragging a file offers the empty shelf as a place to drop it, and only
+/// while the drag lasts.
+#[gpui::test]
+fn a_dragged_file_can_be_dropped_on_the_empty_shelf(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["a.txt", "b.txt"]);
+    let (workspace, cx) = open(&home, cx);
+    let row = workspace.read_with(cx, |ws, _| {
+        let list = ws.browse_scroll.0.borrow().base_handle.bounds();
+        list.origin + gpui::point(px(60.), px(12.))
+    });
+    assert!(cx.debug_bounds("shelf-hint").is_none());
+    let none = gpui::Modifiers::default();
+    cx.simulate_mouse_down(row, MouseButton::Left, none);
+    for step in [px(20.), px(60.)] {
+        cx.simulate_mouse_move(row + gpui::point(step, step), MouseButton::Left, none);
+        cx.run_until_parked();
+    }
+    let hint = cx.debug_bounds("shelf-hint").expect("a place to drop it");
+    cx.simulate_mouse_move(hint.center(), MouseButton::Left, none);
+    cx.simulate_mouse_up(hint.center(), MouseButton::Left, none);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shelf-hint").is_none());
+    workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.shelf.len(), 1, "{:?}", ws.shelf);
+        assert_eq!(ws.shelf[0].path, home.join("a.txt"));
     });
 }
 

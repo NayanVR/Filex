@@ -399,6 +399,14 @@ anywhere, until each is moved or told to stay. Rule-based, from the index:
   as words, type and folder in `habits.json`. Enter accepts; "Put N Away" takes
   every suggestion as one undoable action.
 
+## Phase 2i — The shelf (first version 2026-12-29)
+
+Files gathered from any folder (drag, S, or "Add to Shelf"), kept in a bar at
+the bottom while browsing on, then moved, copied, zipped, shared or dragged out
+together (`src/workspace/shelf.rs`). It holds paths; nothing on disk changes
+until an action runs. Moved and deleted items leave it, renamed ones are
+followed. For the session only: it is empty after a restart.
+
 ## Phase 3 — Future (unchanged, still out of scope)
 
 Semantic search / embeddings, content extraction (OCR, PDF), local ML

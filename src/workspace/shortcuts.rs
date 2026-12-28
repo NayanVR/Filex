@@ -259,6 +259,15 @@ pub fn catalog() -> Vec<Shortcut> {
             DeletePermanently
         ),
         entry!(
+            "shelf",
+            "Add to shelf",
+            "Selection & files",
+            "s",
+            &[],
+            false,
+            AddToShelf
+        ),
+        entry!(
             "undo",
             "Undo file operation",
             "Selection & files",

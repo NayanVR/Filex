@@ -39,6 +39,7 @@ pub enum Command {
     Reveal,
     AddToFavorites,
     RemoveFromFavorites,
+    AddToShelf,
     CompressToZip,
     CopyAsPath,
     IndexFolder,
@@ -92,6 +93,7 @@ impl Command {
             Self::Reveal => "reveal",
             Self::AddToFavorites => "add_favorite",
             Self::RemoveFromFavorites => "remove_favorite",
+            Self::AddToShelf => "add_to_shelf",
             Self::CompressToZip => "compress",
             Self::CopyAsPath => "copy_as_path",
             Self::IndexFolder => "index_folder",
@@ -332,6 +334,11 @@ pub fn entry_menu(facts: &EntryFacts, caps: Capabilities) -> Vec<Row> {
         }));
     }
     rows.push(Row::Item(
+        Item::new(Command::AddToShelf, "Add to Shelf")
+            .icon("icons/stack.svg")
+            .shortcut("shelf"),
+    ));
+    rows.push(Row::Item(
         Item::new(Command::CompressToZip, "Compress to ZIP").icon("icons/archive.svg"),
     ));
     rows.push(Row::Item(
@@ -430,6 +437,11 @@ fn named_menu(
             Item::new(Command::AddToFavorites, "Add to Sidebar").icon("icons/star.svg")
         }));
     }
+    rows.push(Row::Item(
+        Item::new(Command::AddToShelf, "Add to Shelf")
+            .icon("icons/stack.svg")
+            .shortcut("shelf"),
+    ));
     rows.push(Row::Item(
         Item::new(Command::CompressToZip, "Compress to ZIP").icon("icons/archive.svg"),
     ));
@@ -924,6 +936,7 @@ mod tests {
             [
                 Command::Open,
                 Command::OpenSubmenu,
+                Command::AddToShelf,
                 Command::CompressToZip,
                 Command::CopyAsPath,
                 Command::Properties,

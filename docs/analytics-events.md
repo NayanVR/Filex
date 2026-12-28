@@ -326,7 +326,7 @@ A small affordance was used.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `feature` | quick_look \| drag_out \| settings_opened \| sidebar_tag_search \| tag_removed \| analytics_enabled |  |
+| `feature` | quick_look \| drag_out \| shelf \| settings_opened \| sidebar_tag_search \| tag_removed \| analytics_enabled |  |
 | `items` | int? | Items involved, where it applies. |
 
 ## `setting_changed`

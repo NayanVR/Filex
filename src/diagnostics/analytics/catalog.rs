@@ -285,6 +285,7 @@ labels! {
     pub enum Feature {
         QuickLook = "quick_look",
         DragOut = "drag_out",
+        Shelf = "shelf",
         SettingsOpened = "settings_opened",
         SidebarTagSearch = "sidebar_tag_search",
         TagRemoved = "tag_removed",

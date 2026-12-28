@@ -72,6 +72,7 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("download"),
     icon!("settings"),
     icon!("shield"),
+    icon!("stack"),
     icon!("search"),
     icon!("chevron-left"),
     icon!("chevron-right"),

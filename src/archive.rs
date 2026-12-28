@@ -52,11 +52,31 @@ pub fn compress(sources: &[PathBuf], dest: &Path, progress: &OpProgress) -> Resu
         bail!("{} already exists", dest.display());
     }
     let mut entries = Vec::new();
+    let mut taken = std::collections::HashSet::new();
     for source in sources {
         let name = source
             .file_name()
             .with_context(|| format!("{} has no name", source.display()))?;
-        collect(source, &PathBuf::from(name), &mut entries)?;
+        // Items from different folders can share a name; an archive can't
+        // hold it twice.
+        let (stem, extension) = (
+            Path::new(name)
+                .file_stem()
+                .unwrap_or(name)
+                .to_string_lossy(),
+            Path::new(name)
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy(),
+        );
+        let mut unique = PathBuf::from(name);
+        for n in 2.. {
+            if taken.insert(unique.to_string_lossy().to_lowercase()) {
+                break;
+            }
+            unique = PathBuf::from(format!("{stem} {n}")).with_added_extension(&*extension);
+        }
+        collect(source, &unique, &mut entries)?;
     }
     progress.set_total(entries.iter().map(|e| e.size).sum());
     let result = write_archive(&entries, dest, progress);
@@ -246,6 +266,25 @@ mod tests {
             .read_to_end(&mut body)
             .unwrap();
         assert_eq!(body, vec![7u8; 300_000]);
+    }
+
+    #[test]
+    fn same_names_from_different_folders_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources: Vec<PathBuf> = ["a/x.tar.txt", "b/x.tar.txt", "a/run", "b/run"]
+            .iter()
+            .map(|name| dir.path().join(name))
+            .collect();
+        for source in &sources {
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(source, b"x").unwrap();
+        }
+        let dest = dir.path().join("out.zip");
+        compress(&sources, &dest, &OpProgress::default()).unwrap();
+        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+        names.sort();
+        assert_eq!(names, ["run", "run 2", "x.tar 2.txt", "x.tar.txt"]);
     }
 
     #[test]
