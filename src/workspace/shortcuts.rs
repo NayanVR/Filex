@@ -522,14 +522,14 @@ pub fn bindings(overrides: &BTreeMap<String, String>, cx: &App) -> Vec<KeyBindin
                     "up" | "down" | "pageup" | "pagedown" | "enter" | "f5"
                 );
             let context = if !spec.in_editor || text_key {
-                "Workspace && !Settings && !SearchInput"
+                "Workspace && !Settings && !SearchInput && !DialogButton"
             } else if matches!(
                 spec.id,
                 "search" | "location" | "magic" | "settings" | "quit" | "new_tab" | "close_tab"
             ) {
-                "Workspace && !Settings"
+                "Workspace && !Settings && !DialogButton"
             } else {
-                "Workspace && !Settings && !PathInput"
+                "Workspace && !Settings && !PathInput && !DialogButton"
             };
             if let Ok(binding) = KeyBinding::load(
                 &key,
@@ -562,6 +562,9 @@ pub fn bindings(overrides: &BTreeMap<String, String>, cx: &App) -> Vec<KeyBindin
         search_input::ClearInput,
         Some("Workspace && !SearchInput && !PathInput && !Settings"),
     ));
+    let dialog = Some(crate::ui::modal::KEY_CONTEXT);
+    output.push(KeyBinding::new("tab", FocusNextField, dialog));
+    output.push(KeyBinding::new("shift-tab", FocusPreviousField, dialog));
     // An open context menu holds focus; its context is deeper than
     // `Workspace`, so these win over list navigation while it's up. Not
     // remappable: they mirror the OS's own menu keys.

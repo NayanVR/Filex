@@ -683,7 +683,7 @@ pub fn loading_core(
                 c + a.sin() * d * 0.66,
                 opacity,
             )
-            .text_size(px(12. - 3. * absorb)),
+            .text_size(px(half_point(12. - 3. * absorb))),
         );
     }
 
@@ -742,6 +742,13 @@ pub fn loading_core(
         logo = logo.child(layer(part, 0., 0., logo_w, logo_h, 1.));
     }
     slot.child(logo)
+}
+
+/// `size` in half points. GPUI caches every glyph at every exact font size it
+/// has drawn and never forgets one, so text that resizes smoothly leaks: the
+/// loading screen grew by 4 MB a second.
+fn half_point(size: f32) -> f32 {
+    (size * 2.).round() / 2.
 }
 
 /// The live count and what is happening, with an indeterminate sweep that
@@ -1243,6 +1250,15 @@ pub fn magic_demo(theme: &Theme, t: f32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (FIL-57): every distinct font size is cached for good.
+    #[test]
+    fn shrinking_text_uses_a_handful_of_sizes() {
+        let sizes: std::collections::HashSet<u32> = (0..=1000)
+            .map(|i| half_point(12. - 3. * i as f32 / 1000.).to_bits())
+            .collect();
+        assert_eq!(sizes.len(), 7);
+    }
 
     #[test]
     fn beats_window_the_scene_clock() {

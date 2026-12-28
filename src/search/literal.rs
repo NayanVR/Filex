@@ -553,7 +553,12 @@ impl LiteralIndex {
         )
     }
     pub fn search(&self, query: &str, limit: usize) -> Vec<(Tier, u32)> {
-        self.search_blocks(&self.substrings, &self.starts, query, limit)
+        self.search_to(query, limit, Tier::Substring)
+    }
+    /// [`Self::search`], leaving out matches in tiers worse than `worst`
+    /// without looking for them.
+    pub fn search_to(&self, query: &str, limit: usize, worst: Tier) -> Vec<(Tier, u32)> {
+        self.search_tiers(&self.substrings, &self.starts, query, limit, worst)
     }
     /// Exact tier/rank retrieval through a conservative block accelerator.
     /// Takes the blocks explicitly so the lab can try other block sizes.
@@ -563,6 +568,16 @@ impl LiteralIndex {
         starts: &BlockIndex,
         query: &str,
         limit: usize,
+    ) -> Vec<(Tier, u32)> {
+        self.search_tiers(blocks, starts, query, limit, Tier::Substring)
+    }
+    fn search_tiers(
+        &self,
+        blocks: &BlockIndex,
+        starts: &BlockIndex,
+        query: &str,
+        limit: usize,
+        worst: Tier,
     ) -> Vec<(Tier, u32)> {
         let query = nfc_fold(query);
         if query.is_empty() || query.contains('\0') || limit == 0 {
@@ -588,7 +603,7 @@ impl LiteralIndex {
             self.prefix_docs.top_k(lower..upper, limit),
             limit,
         );
-        if found.len() == limit {
+        if found.len() == limit || worst <= Tier::Prefix {
             return found;
         }
         let finder = memchr::memmem::Finder::new(needle);
@@ -609,7 +624,7 @@ impl LiteralIndex {
             }
             true
         });
-        if found.len() == limit {
+        if found.len() == limit || worst <= Tier::Boundary {
             return found;
         }
         let seen: std::collections::HashSet<_> = found.iter().map(|(_, id)| *id).collect();

@@ -563,6 +563,27 @@ The segment is byte-for-byte the same (`cmp`), and so is one compacted from
 it. The Linux caps above and the 10.3M corpus have not been rerun; at the
 same saving, 10M entries would still exceed the 1.5 GiB budget.
 
+**Split base (FIL-84), macOS/arm64.** A base over 1,000,000 records is now
+built and served as several segments of at most that many, one after another
+in the worker. `compact-isolated` on `synth_tree.py` corpora, release build,
+one run each. Resident memory, sampled every 50 ms at 10.3M, and
+`/usr/bin/time -l` at 2.06M (owner and worker not told apart there):
+
+| | Whole | Split at 1M |
+|---|---:|---:|
+| 2.06M entries, peak | 693 MiB | 414 MiB |
+| 10.3M entries, worker peak | 1,927 MiB | 836 MiB |
+| 10.3M entries, owner peak | 1,451 MiB | 996 MiB |
+| 10.3M entries, both at once | 2,253 MiB | 1,672 MiB |
+| 10.3M entries, time | 73 s | 68 s |
+| 10.3M, mixed searches p50 / p95 / p99 | 0.21 / 6.7 / 28.5 ms | 0.70 / 2.2 / 24.0 ms |
+| 10.3M, typing p50 / p95 / p99 | 0.16 / 2.7 / 25.5 ms | 0.56 / 1.2 / 17.5 ms |
+
+Recompacting a split base gives byte-identical files. At 10.3M the two
+processes together are still slightly over 1.5 GiB of resident memory, part of
+it mapped index pages the system can take back. The first walk of a tree that
+size and the Linux memory caps have not been rerun.
+
 ### Query engine on the Linux corpus
 
 The lab on the daemon's own 2.1M segment, three runs each, same protocol as

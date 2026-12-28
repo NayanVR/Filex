@@ -281,6 +281,13 @@ fn watch_handler(
                 return;
             }
             if event.need_rescan() {
+                // Counts only, no paths: `user dropped` means this callback
+                // is too slow, `kernel dropped` that the OS buffer filled.
+                tracing::info!(
+                    reason = event.info().unwrap_or("unnamed"),
+                    depth = event.paths.first().map(|p| p.components().count()),
+                    "watcher lost events"
+                );
                 owner.overflowed(&event.paths);
                 // A dropped root is watched again; its error is resolved.
                 // ponytail: with several broken roots this clears early,
@@ -1350,6 +1357,7 @@ mod tests {
                     device: 0,
                 }],
                 deltas: vec![],
+                parts: 0,
             },
         )
         .unwrap();

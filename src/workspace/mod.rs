@@ -15,11 +15,12 @@ use gpui::{
 
 use filex::drives::{Drive, DriveKind};
 use filex::listing::{
-    Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified, format_size,
-    format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
+    Badge, Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified,
+    format_size, format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
 };
 use filex::ops::{self, FileOp};
 use filex::recents::Recents;
+use filex::remote::{self, is_remote};
 use filex::search::filter::Filter;
 use filex::selection::Selection;
 use filex::settings::{AccentColor, Density, SortBy, ThemeMode, ViewMode};
@@ -86,7 +87,9 @@ actions!(
         MenuLeft,
         MenuRight,
         MenuConfirm,
-        MenuDismiss
+        MenuDismiss,
+        FocusNextField,
+        FocusPreviousField
     ]
 );
 
@@ -117,7 +120,11 @@ impl DragItems {
 
     /// The payload for a drag that leaves the window, handed to the OS
     /// as a real file drag where gpui-ce supports one (macOS today).
+    /// Nothing for a server's files, which only Filex can read.
     fn external_payload(&self) -> Option<gpui::ExternalDragPayload> {
+        if self.paths.iter().any(|path| is_remote(path)) {
+            return None;
+        }
         Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(
             self.paths.iter().cloned().zip(self.dirs.iter().copied()),
         )))
@@ -224,6 +231,18 @@ struct PreviewMeta {
 /// Stat `path` and, for images, read its pixel dimensions from the
 /// header. Blocking — run on the background executor.
 fn fetch_preview_meta(path: &Path) -> PreviewMeta {
+    if is_remote(path) {
+        // One question, no download; a picture's size comes with it if ever.
+        let entry = remote::stat(path).ok();
+        return PreviewMeta {
+            path: path.to_path_buf(),
+            size: entry.as_ref().map_or(0, |entry| entry.size),
+            modified: entry.and_then(|entry| entry.modified),
+            created: None,
+            dimensions: None,
+            items: None,
+        };
+    }
     let (mut size, mut modified, mut created) = (0, None, None);
     if let Ok(md) = std::fs::metadata(path) {
         size = md.len();
@@ -684,6 +703,8 @@ struct Workspace {
     clipboard: Option<(Vec<PathBuf>, ClipMode)>,
     /// Open conflict dialog, if any.
     conflict: Option<ConflictState>,
+    /// What had focus when a prompt opened, to give it back.
+    prompt_return: Option<gpui::FocusHandle>,
     /// In-flight copy/move jobs (renames and deletes are instant and
     /// never appear here).
     jobs: Vec<Job>,
@@ -729,6 +750,12 @@ struct Workspace {
     feedback: Option<FeedbackDraft>,
     /// The "Connect to Server" dialog (FIL-59), while open.
     connect: Option<connect::ConnectDialog>,
+    /// Server files opened in other apps, watched for edits to send back.
+    open_copies: Vec<remote::copies::OpenCopy>,
+    /// "Save the edited copy to the server?"
+    edited_prompt: Option<servers::EditedPrompt>,
+    /// A server file is being fetched for its thumbnail: one at a time.
+    remote_thumbnail: bool,
     /// Distinct tags across the store, for the sidebar TAGS section.
     /// Cached (rendering never scans the store) and refreshed off-thread
     /// whenever tags change.
@@ -817,6 +844,7 @@ mod render_lists;
 mod render_menus;
 mod roots;
 mod search;
+mod servers;
 mod services;
 #[cfg(target_os = "macos")]
 mod share_macos;
@@ -1034,6 +1062,7 @@ impl Workspace {
             delete_prompt: None,
             clipboard: None,
             conflict: None,
+            prompt_return: None,
             jobs: Vec::new(),
             next_job_id: 0,
             context_menu: None,
@@ -1055,6 +1084,9 @@ impl Workspace {
             tag_editor: None,
             feedback: None,
             connect: None,
+            open_copies: Vec::new(),
+            edited_prompt: None,
+            remote_thumbnail: false,
             sidebar_tags: Vec::new(),
             tabs: vec![TabSnapshot::placeholder()],
             active_tab: 0,

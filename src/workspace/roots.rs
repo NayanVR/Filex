@@ -10,6 +10,9 @@ impl Workspace {
         self.add_root(self.cwd.clone(), cx);
     }
     pub(super) fn add_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.refuse_on_server(std::slice::from_ref(&path), "Search", cx) {
+            return;
+        }
         self.change_root(path, true, cx);
     }
     pub(super) fn remove_root(&mut self, path: &Path, cx: &mut Context<Self>) {

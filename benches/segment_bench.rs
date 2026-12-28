@@ -92,6 +92,7 @@ fn enumerate_lookup(c: &mut Criterion) {
     let base = Arc::new(Segment::build(records.clone(), root(), 0).unwrap());
     let view = View {
         base,
+        parts: vec![],
         deltas: vec![],
         layers: vec![],
         roots: root(),
@@ -185,6 +186,7 @@ fn search_with_overlay(c: &mut Criterion) {
             }
             let view = View {
                 base: base.clone(),
+                parts: vec![],
                 deltas,
                 layers,
                 roots: root(),

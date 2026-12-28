@@ -206,13 +206,15 @@ pub(super) fn resource_sample(status: &filex::daemon::ipc::Status, roots: usize,
 
 /// One search, from the first keystroke to opening a result or clearing
 /// the box, summarized into a single `search_session` event. Only sizes,
-/// timings and filter kinds are kept: the query text never is.
+/// timings, filter kinds and file kinds are kept: the query text never is.
 #[derive(Debug)]
 pub(super) struct SearchSession {
     started: std::time::Instant,
     edits: u32,
     max_len: usize,
     final_len: usize,
+    last: Asked,
+    longest: Asked,
     responses: u32,
     first_ms: Option<u64>,
     total_ms: u64,
@@ -230,6 +232,14 @@ pub(super) struct SearchSession {
     plan_shown: bool,
 }
 
+/// What one query asked for, in numbers and file kinds.
+#[derive(Clone, Debug, Default)]
+struct Asked {
+    len: usize,
+    words: usize,
+    wanted: Vec<ev::FileGroup>,
+}
+
 impl SearchSession {
     pub(super) fn new() -> Self {
         Self {
@@ -237,6 +247,8 @@ impl SearchSession {
             edits: 0,
             max_len: 0,
             final_len: 0,
+            last: Asked::default(),
+            longest: Asked::default(),
             responses: 0,
             first_ms: None,
             total_ms: 0,
@@ -266,6 +278,18 @@ impl SearchSession {
         self.edits += 1;
         self.max_len = self.max_len.max(len);
         self.final_len = len;
+    }
+
+    /// A search for `text` and `filters` was issued.
+    pub(super) fn asked(&mut self, text: &str, filters: &[filex::search::filter::Filter]) {
+        self.last = Asked {
+            len: self.final_len,
+            words: text.split_whitespace().count(),
+            wanted: ev::FileGroup::wanted(text, filters),
+        };
+        if self.last.len >= self.longest.len {
+            self.longest = self.last.clone();
+        }
     }
 
     /// A search was issued with these properties.
@@ -320,7 +344,13 @@ impl SearchSession {
         self,
         outcome: ev::SearchOutcome,
         rank: Option<usize>,
+        opened: Option<ev::FileGroup>,
     ) -> ev::SearchSession {
+        // Emptying the box by backspace leaves one letter as the last query.
+        let asked = match outcome {
+            ev::SearchOutcome::Cleared => self.longest,
+            _ => self.last,
+        };
         ev::SearchSession {
             outcome,
             rank,
@@ -328,6 +358,9 @@ impl SearchSession {
             edits: self.edits,
             max_query_len: self.max_len,
             final_query_len: self.final_len,
+            words: asked.words,
+            wanted: asked.wanted,
+            opened,
             responses: self.responses,
             first_response_ms: self.first_ms,
             mean_response_ms: self.total_ms.checked_div(u64::from(self.responses)),
@@ -360,10 +393,13 @@ impl Workspace {
         }
     }
 
-    /// Report and drop the live search session, if any.
+    /// Report and drop the live search session, if any. `rank` is the row
+    /// in `results` that was opened or revealed.
     pub(super) fn end_search_session(&mut self, outcome: ev::SearchOutcome, rank: Option<usize>) {
         if let Some(session) = self.search_session.take() {
-            fa::track(session.finish(outcome, rank));
+            let opened = (rank.and_then(|ix| self.results.get(ix)))
+                .map(|row| ev::FileGroup::of(&row.name, row.is_dir));
+            fa::track(session.finish(outcome, rank, opened));
         }
     }
 
@@ -478,9 +514,18 @@ mod tests {
         );
         session.answered(std::time::Duration::from_millis(12), 0, false, false);
         session.answered(std::time::Duration::from_millis(8), 40, false, true);
-        fa::track(session.finish(ev::SearchOutcome::Opened, Some(2)));
+        session.asked("ann smith taxes.pdf", &[]);
+        let pdf = Some(ev::FileGroup::Pdf);
+        fa::track(session.finish(ev::SearchOutcome::Opened, Some(2), pdf));
         let (name, json) = capture.events().remove(0);
         assert_eq!(name, "search_session");
+        assert_eq!(json["words"], 3);
+        assert_eq!(json["wanted"], serde_json::json!(["pdf"]));
+        assert_eq!(json["opened"], "pdf");
+        let sent = serde_json::Value::Object(json.clone()).to_string();
+        for typed in ["ann", "smith", "taxes"] {
+            assert!(!sent.contains(typed), "{sent}");
+        }
         assert_eq!(json["outcome"], "opened");
         assert_eq!(json["rank"], 2);
         assert_eq!(json["edits"], 3);
@@ -492,6 +537,23 @@ mod tests {
         assert_eq!(json["filters"], serde_json::json!(["kind", "modified"]));
         assert_eq!(json["scope"], "current_dir");
         assert_eq!(json["literal_won"], true);
+    }
+
+    #[test]
+    fn a_cleared_search_reports_its_longest_query() {
+        for (outcome, words) in [
+            (ev::SearchOutcome::Cleared, 2),
+            (ev::SearchOutcome::Opened, 1),
+        ] {
+            let mut session = SearchSession::new();
+            for text in ["b", "budget x.csv", "b"] {
+                session.edit(text.len());
+                session.asked(text, &[]);
+            }
+            let event = session.finish(outcome, None, None);
+            assert_eq!(event.words, words);
+            assert_eq!(event.wanted.is_empty(), words == 1);
+        }
     }
 
     #[test]

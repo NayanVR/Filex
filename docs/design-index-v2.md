@@ -423,6 +423,14 @@ starts. A restart, watcher overflow, or explicit reconcile request rebuilds the
 configured roots. Complete corrupt WAL frames are quarantined and trigger
 reconciliation; only a torn trailing frame is trimmed in place.
 
+On macOS an overflow within 30 minutes of a full walk is repaired without one
+(FIL-88, `daemon/sweep.rs`). FSEvents loses events in any large burst and names
+only the root, so every burst used to cost a walk of everything. The daemon now
+stats the folders it knows and lists only those whose modification time moved.
+Folder times don't show a file rewritten in place, so such a change made during
+the loss stays unseen until the full walk that still follows, at most 30 minutes
+later. Windows and Linux are unchanged.
+
 Compaction writes to temporary segment paths, fsyncs completed files and their
 directory, then atomically replaces the manifest. A crash before manifest swap
 leaves unreachable temporary files; a crash after swap leaves a complete active
@@ -753,8 +761,14 @@ tradeoff, not a claim that construction has the same memory cost as searching.
 Low-memory and larger-corpus qualification remains a release requirement; partial
 compaction is the next architectural step if the absolute budget is exceeded.
 FIL-84 cut construction memory by about 40% first (flat name arrays, columns
-packed before the name index is built; see index-compact.md), so partial
-compaction is only needed for corpora well beyond the two-million-entry target.
+packed before the name index is built; see index-compact.md), then split large
+bases: over 1,000,000 records the worker writes the base as several segments, one
+at a time, so its peak follows that limit and not the number of files. The first
+holds every directory and stands alone; the parts hold files only, no ID twice,
+and count as one level under the deltas. The manifest lists them first in
+`deltas`, with their number in `parts`, so an older daemon still serves them
+correctly. Ranked search goes tier by tier across the parts. A merge still
+rewrites every part. Indexes up to the limit are unchanged.
 The 250 MiB warm-daemon target remains unchanged.
 
 The September 12–13 cleanup moves segment construction into a disposable child
@@ -769,7 +783,8 @@ peak**, not just the owner. Spooling adds temporary disk use and build latency;
 the validation report records both costs. The segment format remains `FXSEG002`.
 
 Portable `notify` adapters replace the v1-coupled native adapters. They never
-claim journal-exact recovery: startup and overflow reconcile configured roots.
+claim journal-exact recovery: startup and overflow reconcile configured roots
+(on macOS, usually only the folders that changed: §12).
 Watch coverage and unreadable subtrees are surfaced explicitly. Full native
 journal replay, elevated machine-wide endpoints, battery scheduling, and an I/O
 rate limiter are deferred. The per-user daemon uses authenticated loopback IPC;

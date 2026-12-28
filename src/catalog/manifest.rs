@@ -20,8 +20,12 @@ pub struct Manifest {
     /// The base segment.
     pub segment: String,
     pub roots: Vec<Root>,
-    /// Delta segments over the base, oldest first.
+    /// The rest of a split base, then delta segments over it, oldest first.
     pub deltas: Vec<String>,
+    /// How many of `deltas` are the base's. A daemon that predates this
+    /// field serves them as deltas, which gives the same answers.
+    #[serde(default)]
+    pub parts: usize,
 }
 pub const VERSION: u32 = 3;
 impl Manifest {
@@ -65,7 +69,9 @@ pub fn candidates(dir: &Path) -> Result<Vec<(PathBuf, Manifest)>> {
             );
             let m: Manifest = serde_json::from_slice(&env.payload)?;
             ensure!(
-                m.version == VERSION && m.files().all(|f| !f.contains('/') && !f.contains('\\')),
+                m.version == VERSION
+                    && m.parts <= m.deltas.len()
+                    && m.files().all(|f| !f.contains('/') && !f.contains('\\')),
                 "invalid manifest"
             );
             Ok(m)
@@ -139,6 +145,7 @@ mod tests {
             segment: "base.fxseg".into(),
             roots: Vec::new(),
             deltas: Vec::new(),
+            parts: 0,
         }
     }
     fn json(manifest: &Manifest) -> serde_json::Value {

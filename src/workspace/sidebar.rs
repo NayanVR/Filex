@@ -54,8 +54,9 @@ impl Workspace {
 
     /// Note `path` as recently opened and persist the log off-thread.
     pub(super) fn record_recent(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        // A page, not a file the index or the recents list can hold.
-        if filex::drives::is_this_pc(&path) {
+        // A page, or a server's: not a file the index or the recents list
+        // can hold (or say still exists).
+        if filex::drives::is_this_pc(&path) || is_remote(&path) {
             return;
         }
         if let Some(client) = self.service.clone() {
@@ -130,6 +131,7 @@ impl Workspace {
         }
         let message = cx.new(SearchInput::new);
         message.update(cx, |input, cx| {
+            input.set_tab_stop();
             input.set_placeholder("What's working, what's broken, what's missing?", cx)
         });
         let dismiss = |this: &mut Self,

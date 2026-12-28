@@ -118,6 +118,26 @@ labels! {
         Modified = "modified",
     }
 
+    /// What kind of file a search asked for or opened (never the
+    /// extension itself).
+    pub enum FileGroup {
+        Folder = "folder",
+        /// `kind:document`, which covers text, PDF, sheets and slides.
+        Document = "document",
+        Text = "text",
+        Pdf = "pdf",
+        Spreadsheet = "spreadsheet",
+        Presentation = "presentation",
+        Image = "image",
+        Video = "video",
+        Audio = "audio",
+        Archive = "archive",
+        Code = "code",
+        Font = "font",
+        App = "app",
+        Other = "other",
+    }
+
     /// Where a search looks.
     pub enum Scope {
         Anywhere = "anywhere",
@@ -243,6 +263,14 @@ labels! {
         Connected = "connected",
         Cancelled = "cancelled",
         Failed = "failed",
+    }
+
+    /// How Filex reached a server.
+    pub enum ServerProtocol {
+        Share = "share",
+        Sftp = "sftp",
+        Ftp = "ftp",
+        Ftps = "ftps",
     }
 
     /// A tab being opened or closed.
@@ -420,6 +448,76 @@ impl SearchFilter {
             F::Ext(_) => Self::Ext,
             F::Size(_) => Self::Size,
             F::Modified(_) => Self::Modified,
+        }
+    }
+}
+
+impl FileGroup {
+    fn of_family(family: crate::file_types::FileFamily) -> Self {
+        use crate::file_types::FileFamily as F;
+        match family {
+            F::Text => Self::Text,
+            F::Pdf => Self::Pdf,
+            F::Spreadsheet => Self::Spreadsheet,
+            F::Presentation => Self::Presentation,
+            F::Image => Self::Image,
+            F::Video => Self::Video,
+            F::Audio => Self::Audio,
+            F::Archive => Self::Archive,
+            F::Code => Self::Code,
+            F::Font => Self::Font,
+            F::App => Self::App,
+            F::Other => Self::Other,
+        }
+    }
+
+    /// The group of a file name.
+    pub fn of(name: &str, is_dir: bool) -> Self {
+        if is_dir {
+            return Self::Folder;
+        }
+        Self::of_family(crate::file_types::FileFamily::of_name(name))
+    }
+
+    /// The groups a query asks for: its kind and extension filters, and
+    /// any known extension typed in the text ("report.pdf").
+    pub fn wanted(text: &str, filters: &[crate::search::filter::Filter]) -> Vec<Self> {
+        use crate::{listing::FileKind as K, search::filter::Filter as F};
+        let filtered = filters.iter().filter_map(|filter| match filter {
+            F::Kind(kind) => Some(match kind {
+                K::Directory => Self::Folder,
+                K::Image => Self::Image,
+                K::Video => Self::Video,
+                K::Audio => Self::Audio,
+                K::Archive => Self::Archive,
+                K::Code => Self::Code,
+                K::Document => Self::Document,
+                K::Other => Self::Other,
+            }),
+            F::Ext(ext) => Some(Self::of(&format!("x.{ext}"), false)),
+            F::Tag(_) | F::Size(_) | F::Modified(_) => None,
+        });
+        let typed = (text.split_whitespace())
+            // ".pdf" alone names an extension here, not a dotfile.
+            .map(|word| Self::of(&format!("x{word}"), false))
+            .filter(|group| *group != Self::Other);
+        let mut groups = Vec::new();
+        for group in filtered.chain(typed) {
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+}
+
+impl ServerProtocol {
+    pub fn of(scheme: crate::remote::Scheme) -> Self {
+        use crate::remote::Scheme;
+        match scheme {
+            Scheme::Sftp => Self::Sftp,
+            Scheme::Ftp => Self::Ftp,
+            Scheme::Ftps => Self::Ftps,
         }
     }
 }
@@ -627,6 +725,14 @@ events! {
         edits: u32,
         max_query_len: usize,
         final_query_len: usize,
+        /// Words of name text, filters aside. For a cleared search, this
+        /// and `wanted` describe its longest query, not the last letter
+        /// before it emptied.
+        words: usize,
+        /// Kinds of file asked for, by filter or by a typed extension.
+        wanted: Vec<FileGroup>,
+        /// The kind of the opened or revealed result.
+        opened: Option<FileGroup>,
         responses: u32,
         first_response_ms: Option<u64>,
         mean_response_ms: Option<u64>,
@@ -762,6 +868,7 @@ events! {
     /// A Connect to Server attempt finished (the address is never sent).
     ServerConnect => "server_connect" {
         outcome: ConnectOutcome,
+        protocol: ServerProtocol,
     }
 
     /// A tab was opened or closed.
@@ -896,6 +1003,14 @@ mod tests {
         assert_eq!(CountBucket::of(u64::MAX), CountBucket::More);
         assert_eq!(FileKind::of("Tax Return.pdf", false), FileKind::Document);
         assert_eq!(FileKind::of("Projects", true), FileKind::Directory);
+        use crate::search::filter::Filter;
+        assert_eq!(FileGroup::of("Taxes.PDF", false), FileGroup::Pdf);
+        assert_eq!(FileGroup::of("Photos.app", true), FileGroup::Folder);
+        assert_eq!(
+            FileGroup::wanted("ann budget.xlsx .pdf v1.2", &[Filter::Ext("csv".into())]),
+            [FileGroup::Spreadsheet, FileGroup::Pdf]
+        );
+        assert!(FileGroup::wanted("ann smith", &[Filter::Tag("secret".into())]).is_empty());
         assert_eq!(
             Location::of(std::path::Path::new(r"\\nas\share")),
             Location::Network

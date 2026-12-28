@@ -117,6 +117,10 @@ impl Workspace {
                 !matches!(row, menu_model::Row::Item(item) if item.command == menu_model::Command::IndexFolder)
             });
         }
+        let on_server = is_remote(&path);
+        if on_server {
+            rows = menu_model::on_server(rows);
+        }
         let target = MenuTarget::Entry {
             ix,
             path: path.clone(),
@@ -124,7 +128,7 @@ impl Workspace {
             from_search,
         };
         self.show_menu(position, target, rows, window, cx);
-        if count <= 1 && !is_dir {
+        if count <= 1 && !is_dir && !on_server {
             self.lookup_apps(path, window, cx);
         }
     }
@@ -150,6 +154,9 @@ impl Workspace {
             can_paste: self.clipboard.is_some(),
         };
         let mut rows = menu_model::background_menu(facts, menu_model::Capabilities::current());
+        if is_remote(&self.cwd) {
+            rows = menu_model::on_server(rows);
+        }
         // Headed by the folder, as the item menu is by the item.
         rows.insert(
             0,
@@ -177,7 +184,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = menu_model::drive_menu(drive.name.clone(), drive.kind);
+        let mut rows = menu_model::drive_menu(drive.name.clone(), drive.kind);
+        if is_remote(&drive.path) {
+            rows = menu_model::on_server(rows);
+        }
         let target = MenuTarget::Drive {
             path: drive.path.clone(),
             network: drive.kind == DriveKind::Network,
@@ -722,16 +732,15 @@ impl Workspace {
         if !self.validate_search_paths(&paths, cx) {
             return;
         }
+        // The Shell knows nothing of a server's files; the panel does.
         #[cfg(target_os = "windows")]
-        {
+        if !paths.iter().any(|path| is_remote(path)) {
             shell_windows::show_properties(platform::native_window(window), paths);
+            return;
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (paths, window);
-            if !self.settings.read(cx).settings().preview_open {
-                self.toggle_preview(cx);
-            }
+        let _ = (paths, window);
+        if !self.settings.read(cx).settings().preview_open {
+            self.toggle_preview(cx);
         }
     }
 
@@ -743,7 +752,10 @@ impl Workspace {
             .map(|(p, _)| p)
             .filter(|p| !p.is_dir())
             .collect();
-        if paths.is_empty() || !self.validate_search_paths(&paths, cx) {
+        if paths.is_empty()
+            || !self.validate_search_paths(&paths, cx)
+            || self.refuse_on_server(&paths, "Sharing", cx)
+        {
             return;
         }
         #[cfg(target_os = "windows")]
@@ -802,7 +814,7 @@ impl Workspace {
                         "“{name}” isn’t a folder name"
                     );
                     let mut path = dir.join(name);
-                    if std::fs::symlink_metadata(&path).is_ok() {
+                    if ops::is_taken(&path) {
                         path = ops::next_free_name(&path)?;
                     }
                     ops::apply(&FileOp::CreateFolder { path })
@@ -842,7 +854,10 @@ impl Workspace {
     /// archive.
     fn compress_selected(&mut self, cx: &mut Context<Self>) {
         let sources: Vec<PathBuf> = self.selected_paths().into_iter().map(|(p, _)| p).collect();
-        if sources.is_empty() || !self.validate_search_paths(&sources, cx) {
+        if sources.is_empty()
+            || !self.validate_search_paths(&sources, cx)
+            || self.refuse_on_server(&sources, "Compressing", cx)
+        {
             return;
         }
         self.spawn_compress(sources, None, cx);

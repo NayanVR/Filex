@@ -12,9 +12,13 @@ disconnect one from inside Filex. All three platforms, one model.
 
 Non-goals for Phase 1: browsing the LAN for servers (SMB browsing/mDNS
 discovery), indexing network shares by default, a built-in SMB/NFS client
-(Filex always goes through the OS's own mount), FTP/SFTP/cloud drives as
-their own protocol stacks, and setting share permissions itself (FIL-43 opens
+(Filex always goes through the OS's own mount), cloud drives as their own
+protocol stacks, and setting share permissions itself (FIL-43 opens
 the OS's own sharing settings).
+
+SFTP and FTP(S) servers are the exception to "the OS mounts": no desktop
+mounts all of them, so Filex speaks those itself. That is
+`design-remote-fs.md`; the Connect dialog and the drive list are shared.
 
 ## Ground rules
 

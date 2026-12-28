@@ -380,6 +380,15 @@ impl Workspace {
     }
 
     fn picker_finish(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.iter().any(|path| is_remote(path)) {
+            if let Some(picker) = &mut self.picker {
+                picker.error = Some(
+                    "Other apps can’t use a server’s files. Copy it to this computer first.".into(),
+                );
+            }
+            cx.notify();
+            return;
+        }
         let filter_index = self.picker.as_ref().map_or(0, |p| p.filter_index);
         tracing::info!(count = paths.len(), "picker confirmed");
         respond(&PickResponse::Picked {

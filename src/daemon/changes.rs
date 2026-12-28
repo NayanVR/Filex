@@ -216,6 +216,7 @@ mod tests {
         known.flags = Record::DIRECTORY;
         View {
             base: Arc::new(Segment::build([known], roots.clone(), 0).unwrap()),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
             roots,

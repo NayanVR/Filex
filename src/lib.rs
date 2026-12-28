@@ -22,6 +22,7 @@ pub mod network;
 pub mod ops;
 pub mod picker;
 pub mod recents;
+pub mod remote;
 pub mod search;
 pub mod selection;
 pub mod settings;

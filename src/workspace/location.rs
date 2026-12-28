@@ -69,6 +69,10 @@ fn read_location(
     target: &Path,
     sort: &filex::settings::SortSettings,
 ) -> Result<(PathBuf, Vec<Entry>), String> {
+    if is_remote(target) {
+        let entries = read_dir_sorted(target, sort).map_err(|e| format!("{e:#}"))?;
+        return Ok((target.to_path_buf(), entries));
+    }
     let path = std::fs::canonicalize(target)
         .map_err(|e| format!("Couldn’t open {}: {e}", target.display()))?;
     let entries = read_dir_sorted(&path, sort)
@@ -104,6 +108,19 @@ impl Workspace {
 
     pub(super) fn submit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.path_input.read(cx).text().to_owned();
+        if let Some(url) = remote::RemoteUrl::parse(&text) {
+            // Signed in: like any folder. Otherwise signing in comes first.
+            if let Some(place) = remote::known_place(&url) {
+                self.clear_search(cx);
+                window.focus(&self.focus_handle, cx);
+                self.navigate(place, NavVia::PathBar, cx);
+            } else {
+                self.sync_path(cx);
+                self.open_connect(Some(text), None, window, cx);
+                self.submit_connect(window, cx);
+            }
+            return;
+        }
         // A share address that can't be opened gets "Connect to Server"
         // rather than a dead-end error.
         let typed_share = filex::network::ShareAddress::parse(&text).is_some();
@@ -286,8 +303,12 @@ fn crumbs(cwd: &Path, home: Option<&Path>) -> Vec<(String, PathBuf)> {
     }
     let mut trail: Vec<(String, PathBuf)> = cwd
         .ancestors()
+        // Above a server's root there is nothing to go to.
+        .take_while(|path| !is_remote(path) || remote::RemotePath::of(path).is_some())
+        .take_while(|path| !is_remote(cwd) || !path.as_os_str().is_empty())
         .map(|path| {
             let label = match path.file_name() {
+                _ if is_remote(path) => filex::listing::location_label(path),
                 Some(name) => name.to_string_lossy().into_owned(),
                 // The top of the tree reads as the sidebar names it, not
                 // as a lone "/" beside the › separators.
@@ -338,6 +359,16 @@ mod tests {
         let deep: Vec<_> = deep.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!(deep, ["Computer", "…", "e", "f"]);
         assert_eq!(collapse(crumbs(Path::new("/a/b/c"), None)).len(), 4);
+    }
+
+    #[test]
+    fn the_breadcrumbs_of_a_server_start_at_the_server() {
+        let place = remote::RemoteUrl::parse("sftp://me@host").unwrap();
+        let root = place.server.root();
+        let trail = crumbs(&root.join("srv/data"), Some(Path::new("/Users/me")));
+        let labels: Vec<_> = trail.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["me@host", "srv", "data"]);
+        assert_eq!(trail[0].1, root);
     }
 
     #[test]

@@ -339,6 +339,7 @@ mod tests {
             size,
             modified: None,
             is_hidden: false,
+            badge: None,
         }
     }
 

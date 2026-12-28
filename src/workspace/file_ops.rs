@@ -83,6 +83,8 @@ impl Workspace {
     pub(super) fn check_search_expiry(&self, paths: &[PathBuf]) -> Result<(), String> {
         let expired = paths.iter().any(|path| {
             !self.search_hits.contains_key(path)
+                // Found in the listing itself, not in the index.
+                && !is_remote(path)
                 && !self.query.is_empty()
                 && self.results.iter().any(|r| &r.target == path)
         });
@@ -389,7 +391,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
+        // Other apps can't read a server's paths; the drag stays in Filex.
+        if paths.is_empty() || paths.iter().any(|path| is_remote(path)) {
             return;
         }
         tracing::info!(items = paths.len(), "drag left filex; handing it to the OS");
@@ -438,9 +441,15 @@ impl Workspace {
         mode: ClipMode,
         cx: &mut Context<Self>,
     ) {
-        if filex::drives::is_this_pc(&dest_dir) || !dest_dir.is_dir() {
+        if filex::drives::is_this_pc(&dest_dir) || !(is_remote(&dest_dir) || dest_dir.is_dir()) {
             return;
         }
+        // As between disks in Finder and Explorer: a drop on another
+        // machine copies.
+        let mode = match sources.first() {
+            Some(source) if !remote::same_machine(source, &dest_dir) => ClipMode::Copy,
+            _ => mode,
+        };
         let sources: Vec<PathBuf> = sources
             .into_iter()
             .filter(|src| is_valid_drop(&dest_dir, src))
@@ -561,7 +570,7 @@ impl Workspace {
                             if dest == source {
                                 continue; // pasting into the same folder
                             }
-                            if std::fs::symlink_metadata(&dest).is_ok() {
+                            if ops::is_taken(&dest) {
                                 match ops::next_free_name(&dest) {
                                     Ok(free) => dest = free,
                                     Err(_) => continue,
@@ -577,9 +586,21 @@ impl Workspace {
                                     to: dest,
                                 },
                             };
-                            if let Ok(mut done) = ops::apply_with_progress(&op, &progress) {
-                                migrate_tags(&tags, &mut done);
-                                applied.push(done);
+                            let on_server = is_remote(op.source()) || remote::is_remote(&dest_dir);
+                            match ops::apply_with_progress(&op, &progress) {
+                                Ok(mut done) => {
+                                    migrate_tags(&tags, &mut done);
+                                    applied.push(done);
+                                }
+                                Err(err) if err.is::<ops::OpCanceled>() => break,
+                                Err(err) => {
+                                    failure.get_or_insert(format!("{err:#}"));
+                                    // The next one would most likely wait
+                                    // for the same dead connection.
+                                    if on_server {
+                                        break;
+                                    }
+                                }
                             }
                         }
                         (applied, failure)
@@ -709,7 +730,7 @@ impl Workspace {
                 .background_executor()
                 .spawn({
                     let dest = op.destination();
-                    async move { dest.filter(|dest| std::fs::symlink_metadata(dest).is_ok()) }
+                    async move { dest.filter(|dest| ops::is_taken(dest)) }
                 })
                 .await;
             this.update(cx, |this, cx| match occupied {

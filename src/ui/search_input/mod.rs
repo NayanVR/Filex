@@ -62,12 +62,17 @@ pub enum SearchInputEvent {
     Dismissed,
 }
 
+/// Stands in for each character of a password.
+const MASK: char = '•';
+
 /// What an empty input says until a caller sets its own placeholder.
 pub const DEFAULT_PLACEHOLDER: &str = "Search files";
 
 pub struct SearchInput {
     focus_handle: FocusHandle,
     propagate_empty: bool,
+    /// A password: painted as dots, and never copied or read back to the OS.
+    masked: bool,
     content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
@@ -89,6 +94,7 @@ impl SearchInput {
         Self {
             focus_handle: cx.focus_handle(),
             propagate_empty: true,
+            masked: false,
             content: "".into(),
             placeholder: DEFAULT_PLACEHOLDER.into(),
             selected_range: 0..0,
@@ -102,8 +108,36 @@ impl SearchInput {
     }
 
     /// Ordinary text fields must not turn empty clipboard actions into file operations.
+    /// Let Tab reach this field (a dialog's fields).
+    pub fn set_tab_stop(&mut self) {
+        self.focus_handle = self.focus_handle.clone().tab_stop(true);
+    }
+
     pub fn set_propagate_empty(&mut self, enabled: bool) {
         self.propagate_empty = enabled;
+    }
+
+    pub fn set_masked(&mut self) {
+        self.masked = true;
+    }
+
+    /// Where byte `offset` of the content is in the text on screen.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if !self.masked {
+            return offset;
+        }
+        self.content[..offset].chars().count() * MASK.len_utf8()
+    }
+
+    /// The reverse of [`shown_offset`](Self::shown_offset).
+    fn content_offset(&self, shown: usize) -> usize {
+        if !self.masked {
+            return shown;
+        }
+        let mut chars = self.content.char_indices();
+        chars
+            .nth(shown / MASK.len_utf8())
+            .map_or(self.content.len(), |(at, _)| at)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -341,7 +375,7 @@ impl SearchInput {
             cx.propagate();
             return;
         }
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -353,7 +387,7 @@ impl SearchInput {
             cx.propagate();
             return;
         }
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -369,7 +403,11 @@ impl SearchInput {
             self.select_all_text(cx);
         } else if event.click_count == 2 {
             let at = self.index_for_mouse_position(event.position);
-            self.selected_range = word_at(&self.content, at);
+            self.selected_range = if self.masked {
+                0..self.content.len()
+            } else {
+                word_at(&self.content, at)
+            };
             self.selection_reversed = false;
             cx.notify();
         } else if event.modifiers.shift {
@@ -418,7 +456,9 @@ impl SearchInput {
         }
         // Undo the horizontal scroll so the click maps to the character
         // actually under the cursor.
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset)
+        self.content_offset(
+            line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset),
+        )
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -594,6 +634,9 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
@@ -686,11 +729,11 @@ impl EntityInputHandler for SearchInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(self.shown_offset(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(self.shown_offset(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -786,6 +829,21 @@ mod tests {
         // Multiple spaces before the word collapse in one hop.
         assert_eq!(prev_word_boundary("foo   bar", 9), 6);
         assert_eq!(prev_word_boundary("foo   ", 6), 0);
+    }
+
+    #[gpui::test]
+    fn a_masked_field_maps_offsets_through_its_dots(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let input = cx.new(super::SearchInput::new);
+        input.update(cx, |input, cx| {
+            input.set_masked();
+            input.set_text("pé€x", cx);
+            // Byte offsets of each character, and after the last.
+            for (nth, at) in [0, 1, 3, 6, 7].into_iter().enumerate() {
+                assert_eq!(input.shown_offset(at), nth * super::MASK.len_utf8());
+                assert_eq!(input.content_offset(nth * super::MASK.len_utf8()), at);
+            }
+        });
     }
 
     #[test]

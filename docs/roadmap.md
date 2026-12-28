@@ -271,6 +271,9 @@ comes from `filex::context_menu` — pure, GPUI-free, unit-tested — and
   Hidden on Linux, where desktops have no common one. Filex never sets
   permissions itself. OneDrive's "specific people" sharing is left out: it is
   only reachable as a shell extension.
+- *SFTP and FTP servers (FIL-69 to FIL-75):* built 2026-12-28. Servers open as
+  folders, with sign-in, transfers, editing and previews. Decisions and limits:
+  `design-remote-fs.md`.
 
 ## Phase 2b — Finish the Windows story (parallel track; needs Windows hardware or CI-driven iteration)
 

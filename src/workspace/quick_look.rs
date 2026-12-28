@@ -55,7 +55,9 @@ impl Workspace {
                     });
                 })?);
             }
-            if let Some(viewer) = self.quick_look.as_ref() {
+            if paths.iter().any(|path| is_remote(path)) {
+                self.quick_look_server_file(paths[selected].clone(), true, cx);
+            } else if let Some(viewer) = self.quick_look.as_ref() {
                 viewer.show(paths, selected);
             }
             Ok(())
@@ -66,14 +68,18 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn sync_quick_look(&self) {
+    pub(super) fn sync_quick_look(&self, cx: &mut Context<Self>) {
         if let Some(viewer) = self
             .quick_look
             .as_ref()
             .filter(|viewer| viewer.is_visible())
         {
             let (paths, selected) = self.quick_look_items();
-            viewer.update(paths, selected);
+            if let Some(path) = paths.get(selected).filter(|path| is_remote(path)) {
+                self.quick_look_server_file(path.clone(), false, cx);
+            } else {
+                viewer.update(paths, selected);
+            }
         }
     }
 

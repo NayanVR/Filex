@@ -605,7 +605,11 @@ impl Workspace {
                 }
             }
             AppCommand::Terminal => {
-                if let Err(err) = open_terminal(&self.cwd) {
+                let cwd = self.cwd.clone();
+                if self.refuse_on_server(std::slice::from_ref(&cwd), "The terminal", cx) {
+                    return;
+                }
+                if let Err(err) = open_terminal(&cwd) {
                     self.notice = Some(format!("couldn't open a terminal: {err}").into());
                 }
             }

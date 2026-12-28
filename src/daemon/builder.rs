@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -124,6 +124,10 @@ impl Scope {
         self.part(root).is_some()
     }
 
+    pub(super) fn walks_whole(&self, root: u32) -> bool {
+        self.part(root) == Some(&Subtrees::Whole)
+    }
+
     /// The part of `root` this scope walks.
     fn part(&self, root: u32) -> Option<&Subtrees> {
         match self {
@@ -174,6 +178,8 @@ pub(super) struct BuildRequest {
     /// Fold the view's existing deltas into that delta, which then replaces
     /// them: there are already as many as the merge policy allows.
     pub merge_deltas: bool,
+    /// Split a new base into segments of at most this many records.
+    pub part_records: usize,
 }
 
 /// What a build leaves the writer to install.
@@ -200,6 +206,8 @@ impl Outcome {
 pub(super) struct Built {
     pub(super) segment: Segment,
     pub(super) path: PathBuf,
+    /// The rest of a base too large for one segment, with their files.
+    pub(super) parts: Vec<(PathBuf, Segment)>,
     pub(super) sequence: u64,
     pub(super) skipped: usize,
     /// Roots a reconcile meant to walk but couldn't reach, with why; their
@@ -232,6 +240,9 @@ struct Header {
     /// was sent, which fails the check as it should.
     #[serde(default)]
     segment_format: String,
+    /// Split a base into segments of at most this many records; 0 never.
+    #[serde(default)]
+    part_records: usize,
 }
 
 /// Scratch files belong to a build until the writer accepts its output.
@@ -296,6 +307,7 @@ pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Outcome>
             roots: request.view.roots.clone(),
             tombstones: delta.as_ref().map(|(_, deleted)| deleted.clone()),
             segment_format: segment_format(),
+            part_records: request.part_records,
         },
     )?;
 
@@ -321,18 +333,32 @@ pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Outcome>
     if walking.is_some() {
         request.progress.indexing();
     }
-    run_process(&input, &output, &errors, stop)?;
-    // SAFETY: the worker has exited. This output is immutable, and the writer
-    // keeps the generation alive until all query views release their mappings.
-    let segment = unsafe { Segment::open(&output) }.context("loading the completed segment")?;
-    ensure!(
-        segment.sequence == request.view.epoch && segment.roots == request.view.roots,
-        "segment worker returned a different generation"
-    );
-    scratch.0.retain(|path| path != &output);
+    let ran = run_process(&input, &output, &errors, stop);
+    let part_paths: Vec<_> = (1..)
+        .map(|n| part_path(&output, n))
+        .take_while(|path| path.exists())
+        .collect();
+    scratch.0.extend(part_paths.iter().cloned());
+    ran?;
+    let open = |path: &Path| -> Result<Segment> {
+        // SAFETY: the worker has exited. This output is immutable, and the writer
+        // keeps the generation alive until all query views release their mappings.
+        let segment = unsafe { Segment::open(path) }.context("loading the completed segment")?;
+        ensure!(
+            segment.sequence == request.view.epoch && segment.roots == request.view.roots,
+            "segment worker returned a different generation"
+        );
+        Ok(segment)
+    };
+    let segment = open(&output)?;
+    let parts = (part_paths.into_iter())
+        .map(|path| Ok((path.clone(), open(&path)?)))
+        .collect::<Result<Vec<_>>>()?;
+    scratch.0 = vec![input, errors];
     Ok(Outcome::Built(Box::new(Built {
         segment,
         path: output,
+        parts,
         sequence: request.view.epoch,
         skipped,
         unavailable,
@@ -386,7 +412,7 @@ fn split_changes(
     for (id, record) in changes {
         match record {
             Some(record) => records.push(record),
-            None if view.base.slot(id).is_some() || older.iter().any(|d| d.slot(id).is_some()) => {
+            None if view.base_slot(id).is_some() || older.iter().any(|d| d.slot(id).is_some()) => {
                 tombstones.push(id)
             }
             None => {}
@@ -418,7 +444,7 @@ fn enumerate(
 ) -> Result<(usize, Vec<(u32, String)>)> {
     let started = std::time::Instant::now();
     let view = &request.view;
-    let mut allocated = HashSet::new();
+    let mut allocated = IdSet::default();
     let (plans, unavailable) = plan(request);
 
     if plans.values().any(Option::is_some) || plans.len() < view.roots.len() {
@@ -1118,6 +1144,12 @@ pub fn run_worker(input: &Path, output: &Path) -> Result<()> {
     compile(input, output)
 }
 
+/// Where the worker writes the `n`th part (from 1) after a base at `output`.
+fn part_path(output: &Path, n: usize) -> PathBuf {
+    let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+    output.with_file_name(format!("{stem}-part{n}.tmp"))
+}
+
 fn segment_format() -> String {
     String::from_utf8_lossy(SEGMENT_FORMAT).into_owned()
 }
@@ -1146,11 +1178,12 @@ fn compile(input: &Path, output: &Path) -> Result<()> {
     }
 
     // A move can preserve an ID smaller than its newly enumerated parent.
-    // Sort compact (ID, offset) pairs, never a second arena of complete records.
+    // Sort compact (ID, offset) pairs, never a second arena of complete
+    // records. The offset's low bit marks a file.
     let mut order = Vec::new();
     let mut position = header_bytes as u64;
     while let Some((record, length)) = read_record(&mut reader)? {
-        order.push((record.id, position));
+        order.push((record.id, position << 1 | u64::from(!record.is_dir())));
         position += length;
     }
     order.sort_unstable();
@@ -1158,61 +1191,112 @@ fn compile(input: &Path, output: &Path) -> Result<()> {
         order.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "duplicate file ID in build input"
     );
-    let mut failure = None;
-    let records = order.into_iter().map_while(|(_, offset)| {
-        let record = (|| -> Result<Record> {
-            // Compaction spools are already ID-ordered. Preserve the reader's
-            // buffer across adjacent records; enumeration may still need seeks.
-            if position != offset {
-                reader.seek(SeekFrom::Start(offset))?;
+    // A delta stays whole: its size is bounded by the merge policy.
+    let limit = match header.part_records {
+        0 => usize::MAX,
+        _ if header.tombstones.is_some() => usize::MAX,
+        limit => limit,
+    };
+    let (base, rest) = split_base(order, limit);
+    // One segment in memory at a time, so the peak follows the limit and not
+    // the number of files (FIL-84). The base goes last: it names the build.
+    let mut write = |order: &[(u64, u64)], tombstones, output: &Path, last: bool| -> Result<()> {
+        let mut failure = None;
+        let records = order.iter().map_while(|&(_, offset)| {
+            let offset = offset >> 1;
+            let record = (|| -> Result<Record> {
+                // Compaction spools are already ID-ordered. Keep the
+                // reader's buffer across adjacent and nearby records;
+                // enumeration may still need seeks.
+                if position != offset {
+                    reader.seek_relative(offset as i64 - position as i64)?;
+                }
+                let (record, length) =
+                    read_record(&mut reader)?.context("truncated segment build input")?;
+                position = offset + length;
+                Ok(record)
+            })();
+            match record {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
             }
-            let (record, length) =
-                read_record(&mut reader)?.context("truncated segment build input")?;
-            position = offset + length;
-            Ok(record)
-        })();
-        match record {
-            Ok(record) => Some(record),
-            Err(error) => {
-                failure = Some(error);
-                None
-            }
+        });
+        let segment = Segment::build(records, header.roots.clone(), header.sequence);
+        if let Some(error) = failure {
+            return Err(error);
         }
-    });
-    let tombstones = header.tombstones.clone();
-    let segment = Segment::build(records, header.roots, header.sequence);
-    if let Some(error) = failure {
-        return Err(error);
+        let mut segment = segment?;
+        if last {
+            // Every record is in memory now. Removing the spool before
+            // writing the output keeps the two (each about a segment's size
+            // or more) from occupying the disk at once; the owner's cleanup
+            // tolerates it missing.
+            let _ = std::fs::remove_file(input);
+        }
+        segment.tombstones = tombstones;
+        segment.save(output)?;
+        drop(segment);
+        crate::catalog::storage::release_unused_memory();
+        Ok(())
+    };
+    for (i, part) in rest.chunks(limit).enumerate() {
+        write(part, Some(vec![]), &part_path(output, i + 1), false)?;
     }
-    let mut segment = segment?;
-    // Every record is in memory now. Removing the spool before writing the
-    // output keeps the two (each about a segment's size or more) from
-    // occupying the disk at once; the owner's cleanup tolerates it missing.
-    drop(reader);
-    let _ = std::fs::remove_file(input);
-    segment.tombstones = tombstones;
-    segment.save(output)
+    drop(rest);
+    write(&base, header.tombstones.clone(), output, true)
+}
+
+/// Records in a spool as (ID, offset) pairs.
+type SpoolOrder = Vec<(u64, u64)>;
+
+/// The (ID, offset) pairs of the base segment, and of the files that don't
+/// fit in it under `limit`, both still in ID order. Every directory goes in
+/// the base, so each record's parent is there and the base stands alone.
+// ponytail: more directories than `limit` make an oversized base; split
+// directories too if a corpus ever has that many.
+fn split_base(order: SpoolOrder, limit: usize) -> (SpoolOrder, SpoolOrder) {
+    if order.len() <= limit {
+        return (order, vec![]);
+    }
+    let directories = order.iter().filter(|(_, offset)| offset & 1 == 0).count();
+    let mut room = limit.saturating_sub(directories);
+    order.into_iter().partition(|(_, offset)| {
+        let file = offset & 1 == 1;
+        let fits = !file || room > 0;
+        room -= usize::from(file && fits);
+        fits
+    })
 }
 
 /// Laboratory helper that uses the same isolated compaction path as the writer.
 #[cfg(feature = "index-v2-lab")]
-pub fn compact_to(input: &Path, output: &Path) -> Result<()> {
+pub fn compact_to(input: &Path, output: &Path, part_records: usize) -> Result<()> {
     // SAFETY: laboratory input is an immutable generation owned by the caller.
     let base = Arc::new(unsafe { Segment::open(input) }?);
+    let parts = (1..)
+        .map(|n| lab_part(input, n))
+        .take_while(|path| path.exists())
+        // SAFETY: as above.
+        .map(|path| Ok(Arc::new(unsafe { Segment::open(&path) }?)))
+        .collect::<Result<Vec<_>>>()?;
     let view = Arc::new(View {
         roots: base.roots.clone(),
         epoch: base.sequence,
         base,
+        parts,
         deltas: vec![],
         layers: vec![],
     });
-    compact_view_to(view, output)?;
+    compact_view_to(view, output, part_records)?;
     Ok(())
 }
 
 /// Keep the owner process and its old view alive for lifecycle memory probes.
 #[cfg(feature = "index-v2-lab")]
-pub fn compact_view_to(view: Arc<View>, output: &Path) -> Result<Segment> {
+pub fn compact_view_to(view: Arc<View>, output: &Path, part_records: usize) -> Result<Segment> {
     ensure!(!output.exists(), "compaction output already exists");
     let built = build(
         BuildRequest {
@@ -1229,16 +1313,22 @@ pub fn compact_view_to(view: Arc<View>, output: &Path) -> Result<Segment> {
             source: Arc::new(super::source::LocalSource),
             delta_budget: None,
             merge_deltas: false,
+            part_records,
         },
         &AtomicBool::new(false),
     )?
     .built()?;
-    if let Err(error) = std::fs::rename(&built.path, output) {
-        drop(built.segment);
-        let _ = std::fs::remove_file(built.path);
-        return Err(error.into());
+    std::fs::rename(&built.path, output)?;
+    for (n, (path, _)) in built.parts.iter().enumerate() {
+        std::fs::rename(path, lab_part(output, n + 1))?;
     }
     Ok(built.segment)
+}
+
+/// Where the laboratory keeps the `n`th part (from 1) of a split base.
+#[cfg(feature = "index-v2-lab")]
+pub fn lab_part(output: &Path, n: usize) -> PathBuf {
+    output.with_extension(format!("part{n}"))
 }
 
 #[cfg(test)]
@@ -1323,6 +1413,7 @@ mod tests {
                 version: REQUEST_VERSION,
                 sequence: 9,
                 tombstones: None,
+                part_records: 0,
                 segment_format: segment_format(),
                 roots: vec![Root {
                     id: 1,
@@ -1363,6 +1454,19 @@ mod tests {
     }
 
     #[test]
+    fn a_split_keeps_every_directory_in_the_base_and_id_order() {
+        // Odd offsets are files.
+        let order: Vec<_> = (1..=10).map(|id| (id, u64::from(id % 4 != 0))).collect();
+        let ids = |part: &[(u64, u64)]| part.iter().map(|p| p.0).collect::<Vec<_>>();
+        let (base, rest) = split_base(order.clone(), 5);
+        assert_eq!(ids(&base), [1, 2, 3, 4, 8]);
+        assert_eq!(ids(&rest), [5, 6, 7, 9, 10]);
+        // More directories than the limit still share one base.
+        assert_eq!(ids(&split_base(order.clone(), 1).0), [4, 8]);
+        assert!(split_base(order, 10).1.is_empty());
+    }
+
+    #[test]
     fn worker_rejects_duplicate_ids_and_does_not_publish_partial_output() {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("input");
@@ -1376,6 +1480,7 @@ mod tests {
                 roots: vec![],
                 tombstones: None,
                 segment_format: segment_format(),
+                part_records: 0,
             },
         )
         .unwrap();
@@ -1420,6 +1525,7 @@ mod tests {
         let request = BuildRequest {
             view: Arc::new(View {
                 base: Arc::new(Segment::build([], roots.clone(), 0).unwrap()),
+                parts: vec![],
                 deltas: vec![],
                 layers: vec![],
                 roots,
@@ -1434,6 +1540,7 @@ mod tests {
             source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
+            part_records: 0,
         };
         let progress = request.progress.clone();
         let error = build(request, &AtomicBool::new(true)).err().unwrap();
@@ -1473,6 +1580,7 @@ mod tests {
             source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
+            part_records: 0,
         };
         let mut spool = Vec::new();
         let (_, unavailable) = enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
@@ -1485,6 +1593,7 @@ mod tests {
         records.sort_by_key(|r| r.id);
         let view = View {
             base: Arc::new(Segment::build(records, roots.clone(), 0).unwrap()),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
             roots,
@@ -1505,6 +1614,7 @@ mod tests {
             .collect();
         let view = View {
             base: Arc::new(Segment::build([], roots.clone(), 0).unwrap()),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
             roots,
@@ -1538,6 +1648,7 @@ mod tests {
             source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
+            part_records: 0,
         };
         let mut spool = Vec::new();
         enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
@@ -1639,6 +1750,7 @@ mod tests {
         ];
         let empty = View {
             base: Arc::new(Segment::build([], roots.clone(), 0).unwrap()),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
             roots,
@@ -1840,6 +1952,7 @@ mod tests {
                 source: Arc::new(LocalSource),
                 delta_budget: budget,
                 merge_deltas: false,
+                part_records: 0,
             },
             &AtomicBool::new(false),
         )
@@ -1946,6 +2059,7 @@ mod tests {
 
         let level = |base: Arc<Segment>, deltas| View {
             base,
+            parts: vec![],
             deltas,
             layers: vec![],
             roots: walked.roots.clone(),
@@ -2024,6 +2138,7 @@ mod tests {
         let delta = Arc::new(delta.segment);
         let level = |base, deltas| View {
             base,
+            parts: vec![],
             deltas,
             layers: vec![],
             roots: view.roots.clone(),
@@ -2332,6 +2447,7 @@ mod tests {
                 source: Arc::new(LocalSource),
                 delta_budget: Some(1000),
                 merge_deltas: false,
+                part_records: 0,
             };
             build(request, &AtomicBool::new(false)).unwrap()
         };
@@ -2499,6 +2615,7 @@ mod tests {
                 source: Arc::new(LocalSource),
                 delta_budget: None,
                 merge_deltas: false,
+                part_records: 0,
             };
             let started = std::time::Instant::now();
             let mut spool = Vec::new();
@@ -2679,6 +2796,7 @@ mod tests {
         ]);
         let view = |deltas: Vec<Arc<Segment>>, layers, epoch| View {
             base: base.clone(),
+            parts: vec![],
             deltas,
             layers,
             roots: roots.clone(),

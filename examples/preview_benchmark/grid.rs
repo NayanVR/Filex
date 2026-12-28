@@ -2,6 +2,7 @@
 //! details pane and bounded thumbnail cache. Deliberately excludes indexing,
 //! filesystem watchers and workspace chrome; this is a component benchmark.
 use super::{decode, memory, thumbnails, ui, write_json};
+use crate::ui::theme::ActiveTheme as _;
 use anyhow::Result;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -30,8 +31,13 @@ impl Grid {
         let path = self.paths[index].clone();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if self.backend != "icons" && !self.clearing {
-            if let Some(thumbnails::ThumbnailState::Ready(image)) = self.cache.get(&path) {
-                return ui::icon::thumbnail_icon(image.clone(), edge);
+            if let Some(thumbnails::ThumbnailState::Ready(image, _)) = self.cache.get(&path) {
+                return ui::icon::thumbnail_icon(
+                    cx.theme(),
+                    image.clone(),
+                    ui::icon::Preview::Picture,
+                    edge,
+                );
             }
             if self.cache.start(&path) {
                 self.jobs += 1;
@@ -69,7 +75,7 @@ impl Grid {
                         view.loads.push(json!({"elapsed_s":view.started.elapsed().as_secs_f64(),
                             "request_to_ready_ms":start.elapsed().as_secs_f64()*1000.,"ok":result.is_ok(),
                             "error":result.as_ref().err().map(|e|format!("{e:#}"))}));
-                        view.cache.finish(&path,result);cx.notify();
+                        view.cache.finish(&path,result.map(|image|(image,None)));cx.notify();
                     });
                 }).detach();
             }

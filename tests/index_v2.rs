@@ -219,6 +219,7 @@ fn exhaustive_never_includes_fuzzy() {
     .unwrap();
     let view = View {
         base: Arc::new(segment),
+        parts: vec![],
         deltas: vec![],
         layers: Vec::new(),
         roots: vec![Root {
@@ -270,6 +271,7 @@ fn paging_filters_overlay_tombstones_and_cancellation() {
     layer.put(303, Some(record(303, 1, b"report-new.pdf", false)));
     let view = View {
         base,
+        parts: vec![],
         deltas: vec![],
         layers: vec![Arc::new(layer)],
         roots,
@@ -506,6 +508,7 @@ fn ranked_pages_agree_with_exhaustive_stream() {
     }
     let view = View {
         base: Arc::new(Segment::build(records, roots.clone(), 1).unwrap()),
+        parts: vec![],
         deltas: vec![],
         layers: vec![Arc::new(layer)],
         roots,
@@ -742,6 +745,7 @@ fn magic_scope_stream_is_exhaustive_and_avoids_unrelated_folders() {
     overlay.put(4, None);
     let view = View {
         base: Arc::new(Segment::build(records, roots.clone(), 1).unwrap()),
+        parts: vec![],
         deltas: vec![],
         layers: vec![Arc::new(overlay)],
         roots,
@@ -793,6 +797,7 @@ fn magic_large_scope_falls_back_without_truncating() {
     }
     let view = View {
         base: Arc::new(Segment::build(records, roots.clone(), 1).unwrap()),
+        parts: vec![],
         deltas: vec![],
         layers: vec![],
         roots,
@@ -834,6 +839,7 @@ fn magic_literal_postings_include_renames_and_keep_complete_matches() {
     overlay.put(3, None);
     let view = View {
         base: Arc::new(Segment::build(records, roots.clone(), 1).unwrap()),
+        parts: vec![],
         deltas: vec![],
         layers: vec![Arc::new(overlay)],
         roots,
@@ -920,6 +926,7 @@ fn magic_indexed_predicates_match_full_scan_with_overlay_changes() {
     let view = View {
         base: Arc::new(unsafe { Segment::open(&file).unwrap() }),
         roots,
+        parts: vec![],
         deltas: vec![],
         layers: vec![Arc::new(first), Arc::new(latest)],
         epoch: 3,
@@ -1048,6 +1055,7 @@ fn magic_metadata_skips_non_candidates_and_cancellation_never_completes() {
     let view = View {
         base: Arc::new(Segment::build(records, roots.clone(), 1).unwrap()),
         roots,
+        parts: vec![],
         deltas: vec![],
         layers: vec![],
         epoch: 1,
@@ -1316,6 +1324,7 @@ fn literal_probe_tells_filenames_from_descriptions() {
     .unwrap();
     let view = View {
         base: Arc::new(segment),
+        parts: vec![],
         deltas: vec![],
         layers: Vec::new(),
         roots,

@@ -49,8 +49,9 @@ pub fn parent_location(path: &Path) -> Option<PathBuf> {
 /// behaviors are tested everywhere. Only drive-letter roots (`C:\`,
 /// `\\?\C:\`) step up to This PC; a UNC share root stays the top.
 fn parent_or_this_pc(path: &Path, has_this_pc: bool) -> Option<PathBuf> {
-    // `Path::parent` would hand back "" for the reserved spelling.
-    if is_this_pc(path) {
+    // `Path::parent` would hand back "" for the reserved spelling, and the
+    // reserved folder above a server for its root.
+    if is_this_pc(path) || crate::remote::RemotePath::of(path).is_some_and(|p| p.is_root()) {
         return None;
     }
     if let Some(parent) = path.parent() {

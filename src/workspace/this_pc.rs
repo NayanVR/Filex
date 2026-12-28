@@ -51,7 +51,8 @@ impl Workspace {
     }
 
     /// Store a fresh drive list, repainting only when it changed.
-    pub(super) fn set_drives(&mut self, drives: Vec<Drive>, cx: &mut Context<Self>) {
+    pub(super) fn set_drives(&mut self, mut drives: Vec<Drive>, cx: &mut Context<Self>) {
+        drives.extend(remote::servers().iter().map(servers::as_drive));
         if self.drives != drives {
             self.drives = drives;
             cx.notify();

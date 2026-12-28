@@ -43,7 +43,9 @@ pub fn init_in(component: &str, base: Option<PathBuf>) -> Option<WorkerGuard> {
     use tracing_subscriber::fmt::writer::BoxMakeWriter;
     use tracing_subscriber::prelude::*;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = without_secrets(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    );
     // A single fmt layer over whichever writer we resolved, so the
     // analytics error layer (below) can compose onto the same subscriber. The
     // guard is `Some` only for the file writer (the stderr fallback needs
@@ -70,6 +72,15 @@ pub fn init_in(component: &str, base: Option<PathBuf>) -> Option<WorkerGuard> {
         subscriber.with(crate::diagnostics::analytics::layer::AnalyticsLayer::default());
     subscriber.try_init().ok();
     guard
+}
+
+/// The FTP library traces every command, `PASS` and file names included.
+/// Whatever `RUST_LOG` asks for, none of it reaches a log or a report.
+fn without_secrets(filter: EnvFilter) -> EnvFilter {
+    match "suppaftp=off".parse() {
+        Ok(off) => filter.add_directive(off),
+        Err(_) => filter,
+    }
 }
 
 /// The `filex/logs` directory under `base` (or the user's local data dir
@@ -180,6 +191,15 @@ fn log_date<'a>(name: &'a str, component: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ftp_library_never_logs() {
+        for asked in ["trace", "suppaftp=trace"] {
+            let filter = super::without_secrets(asked.parse().unwrap());
+            assert!(filter.to_string().contains("suppaftp=off"), "{filter}");
+            assert!(!filter.to_string().contains("suppaftp=trace"), "{filter}");
+        }
+    }
+
     use super::{KEEP_LOG_FILES, PruningAppender, log_dir, stale_logs};
 
     fn names(list: &[&str]) -> Vec<String> {

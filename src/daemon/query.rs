@@ -186,7 +186,9 @@ pub fn search(
     // in a delta: total work is bounded by WORK_BUDGET per segment. `best`
     // holds the page's best keys across segments, so a later segment only
     // materializes paths for candidates that can still make the page.
+    // Only names whose best tier is in `wanted` are considered.
     let ranked = |segment: &crate::catalog::segment::Segment,
+                  wanted: std::ops::RangeInclusive<Tier>,
                   hits: &mut HashMap<u64, Hit>,
                   best: &mut BinaryHeap<RankKey>,
                   total: &mut usize,
@@ -202,11 +204,14 @@ pub fn search(
                     .map(|n| (Tier::Substring, n))
                     .collect::<Vec<_>>()
             } else {
-                segment.search.search(&needle, count)
+                segment.search.search_to(&needle, count, *wanted.end())
             };
             let complete = names.len() < count;
             let mut satisfied = false;
             'names: for (tier, name) in names {
+                if tier < *wanted.start() {
+                    continue;
+                }
                 for slot in segment.search.files(name) {
                     if !seen.insert(slot) {
                         continue;
@@ -286,7 +291,12 @@ pub fn search(
             .as_ref()
             .filter(|_| text_estimate > 256)
             .map(|p| view.scoped_ids(p, WORK_BUDGET + 1, cancel));
-        let filtered = view.base.filter_candidates(&query.filters, WORK_BUDGET + 1);
+        // Every base segment's candidates, unless together they are too many.
+        let filtered = view.base_segments().try_fold(Vec::new(), |mut ids, base| {
+            let slots = base.filter_candidates(&query.filters, WORK_BUDGET + 1)?;
+            ids.extend(slots.into_iter().map(|slot| base.id(slot as usize)));
+            (ids.len() <= WORK_BUDGET).then_some(ids)
+        });
         if let Some(ids) = scope.filter(|ids| ids.len() <= WORK_BUDGET) {
             for id in ids {
                 if !consider(id, Tier::Substring, &mut hits, &mut examined, &mut capped) {
@@ -303,14 +313,8 @@ pub fn search(
             .order
                 == crate::search::planner::Order::FilterFirst
         }) {
-            for slot in files {
-                if !consider(
-                    view.base.id(slot as usize),
-                    Tier::Substring,
-                    &mut hits,
-                    &mut examined,
-                    &mut capped,
-                ) {
+            for id in files {
+                if !consider(id, Tier::Substring, &mut hits, &mut examined, &mut capped) {
                     break;
                 }
             }
@@ -318,6 +322,7 @@ pub fn search(
             for delta in &view.deltas {
                 ranked(
                     delta,
+                    Tier::Exact..=Tier::Substring,
                     &mut hits,
                     &mut ranked_best,
                     &mut ranked_work,
@@ -326,15 +331,35 @@ pub fn search(
                 );
             }
         } else {
-            for segment in view.segments() {
-                ranked(
-                    segment,
-                    &mut hits,
-                    &mut ranked_best,
-                    &mut ranked_work,
-                    &mut capped,
-                    &mut partial,
-                );
+            // A split base goes tier by tier: a part with few good matches
+            // would otherwise scan all its names for weaker ones while the
+            // other parts already fill the page.
+            let passes = if view.parts.is_empty() || needle.is_empty() {
+                vec![Tier::Exact..=Tier::Substring]
+            } else {
+                vec![
+                    Tier::Exact..=Tier::Prefix,
+                    Tier::Boundary..=Tier::Boundary,
+                    Tier::Substring..=Tier::Substring,
+                ]
+            };
+            for wanted in passes {
+                if ranked_best.len() >= limit
+                    && (ranked_best.peek()).is_some_and(|worst| worst.0 < *wanted.start())
+                {
+                    break;
+                }
+                for segment in view.segments() {
+                    ranked(
+                        segment,
+                        wanted.clone(),
+                        &mut hits,
+                        &mut ranked_best,
+                        &mut ranked_work,
+                        &mut capped,
+                        &mut partial,
+                    );
+                }
             }
         }
     }
@@ -648,7 +673,7 @@ pub fn stream_before_indexed_magic(
     // candidate set is used only when complete; common/empty queries still
     // stream the catalog. Overlay IDs are included so renames are never lost.
     let scoped = scoped.or_else(|| {
-        if needle.is_empty() {
+        if needle.is_empty() || !view.parts.is_empty() {
             return None;
         }
         let names = view.base.search.substring(&needle, SCOPE_BOUND);

@@ -78,6 +78,9 @@ impl Workspace {
         let Some((path, _, _)) = self.lead_item() else {
             return;
         };
+        if self.refuse_on_server(std::slice::from_ref(&path), "Tags", cx) {
+            return;
+        }
         let input = cx.new(SearchInput::new);
         let (seed, color, original) = match existing {
             Some(tag) => (tag.name.clone(), tag.color, Some(tag.name)),

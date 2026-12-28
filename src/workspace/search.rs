@@ -517,6 +517,10 @@ impl Workspace {
             }
         };
 
+        if let Some(session) = &mut self.search_session {
+            session.asked(&text, &all_filters);
+        }
+
         // Resolve tag membership before daemon ranking and truncation.
         let mut tags_required = Vec::new();
         let mut index_filters = Vec::new();
@@ -528,6 +532,12 @@ impl Workspace {
                 other if !index_filters.contains(&other) => index_filters.push(other),
                 _ => {}
             }
+        }
+
+        if command.is_none() && self.search_scope == SearchScope::CurrentDir && is_remote(&self.cwd)
+        {
+            self.filter_server_folder(&text, cx);
+            return;
         }
 
         let Some(client) = self.service.clone() else {
@@ -754,6 +764,41 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// "This folder" on a server: the index doesn't reach there, so match
+    /// the names already listed. Subfolders aren't searched.
+    fn filter_server_folder(&mut self, text: &str, cx: &mut Context<Self>) {
+        let words: Vec<String> = text
+            .to_lowercase()
+            .split_whitespace()
+            .map(Into::into)
+            .collect();
+        let found: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                let name = entry.name.to_lowercase();
+                words.iter().all(|word| name.contains(word))
+            })
+            .collect();
+        self.search_meta = found
+            .iter()
+            .map(|entry| (entry.path.clone(), (entry.size, entry.modified)))
+            .collect();
+        self.results = found
+            .into_iter()
+            .map(|entry| SearchRow {
+                name: entry.name.clone().into(),
+                path_label: self.folder_label(&entry.path),
+                is_dir: entry.is_dir,
+                target: entry.path.clone(),
+            })
+            .collect();
+        self.search_hits.clear();
+        self.select_first_result();
+        self.refresh_preview(cx);
+        cx.notify();
     }
 
     pub(super) fn load_more_results(&mut self, cx: &mut Context<Self>) {
