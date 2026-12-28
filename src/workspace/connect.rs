@@ -114,6 +114,7 @@ impl Workspace {
         }
         let input = cx.new(SearchInput::new);
         input.update(cx, |input, cx| {
+            input.set_tab_stop();
             input.set_propagate_empty(false);
             input.set_placeholder(
                 if cfg!(windows) {
@@ -160,6 +161,8 @@ impl Workspace {
             return;
         };
         let text = dialog.input.read(cx).text().to_owned();
+        // The Connect button goes away while connecting; Escape must still work.
+        window.focus(&dialog.input.focus_handle(cx), cx);
         let Some((request, cancel)) = dialog.state.begin(&text) else {
             cx.notify();
             return;

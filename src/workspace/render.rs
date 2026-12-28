@@ -711,12 +711,43 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Whether a yes/no prompt is up. Prompts open without taking focus, so
+    /// Enter answers with their default button.
+    fn prompt_open(&self) -> bool {
+        self.delete_prompt.is_some()
+            || self.conflict.is_some()
+            || (self.picker.as_ref()).is_some_and(|picker| picker.replace.is_some())
+    }
+
+    fn dialog_open(&self) -> bool {
+        self.prompt_open() || self.connect.is_some() || self.feedback.is_some()
+    }
+
+    /// Tab moves focus into a prompt; once it closes, its buttons are gone,
+    /// so focus goes back to what had it.
+    fn track_prompt_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_open() {
+            if self.prompt_return.is_none() {
+                self.prompt_return = Some(
+                    window
+                        .focused(cx)
+                        .unwrap_or_else(|| self.focus_handle.clone()),
+                );
+            }
+        } else if let Some(handle) = self.prompt_return.take() {
+            window.focus(&handle, cx);
+        }
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.onboarding.is_some() {
             return self.render_onboarding(window, cx);
         }
         self.apply_menu_aftermath(window, cx);
+        self.track_prompt_focus(window, cx);
         let reveal = self.reveal_time(window);
         let searching = !self.query.is_empty();
         let theme = *cx.theme();
@@ -731,7 +762,13 @@ impl Render for Workspace {
             // Anchors the `!SearchInput` key bindings: single-key
             // shortcuts fire here (list focused) but not while the search
             // box is focused, so those keys stay typeable as text.
-            .key_context("Workspace")
+            .key_context(if self.dialog_open() {
+                "Workspace Dialog"
+            } else {
+                "Workspace"
+            })
+            .on_action(|_: &FocusNextField, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPreviousField, window, cx| window.focus_prev(cx))
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             )
@@ -862,6 +899,10 @@ impl Render for Workspace {
                         this.resolve_delete(false, cx);
                     } else if this.conflict.is_some() {
                         this.resolve_conflict(false, cx);
+                    } else if this.connect.is_some() {
+                        this.cancel_connect(window, cx);
+                    } else if this.feedback.is_some() {
+                        this.cancel_feedback(window, cx);
                     } else if this.settings_open {
                         this.toggle_settings(window, cx);
                     } else if let Some(picker) = &mut this.picker {

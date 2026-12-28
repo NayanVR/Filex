@@ -86,7 +86,9 @@ actions!(
         MenuLeft,
         MenuRight,
         MenuConfirm,
-        MenuDismiss
+        MenuDismiss,
+        FocusNextField,
+        FocusPreviousField
     ]
 );
 
@@ -684,6 +686,8 @@ struct Workspace {
     clipboard: Option<(Vec<PathBuf>, ClipMode)>,
     /// Open conflict dialog, if any.
     conflict: Option<ConflictState>,
+    /// What had focus when a prompt opened, to give it back.
+    prompt_return: Option<gpui::FocusHandle>,
     /// In-flight copy/move jobs (renames and deletes are instant and
     /// never appear here).
     jobs: Vec<Job>,
@@ -1034,6 +1038,7 @@ impl Workspace {
             delete_prompt: None,
             clipboard: None,
             conflict: None,
+            prompt_return: None,
             jobs: Vec::new(),
             next_job_id: 0,
             context_menu: None,

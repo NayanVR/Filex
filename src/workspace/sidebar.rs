@@ -130,6 +130,7 @@ impl Workspace {
         }
         let message = cx.new(SearchInput::new);
         message.update(cx, |input, cx| {
+            input.set_tab_stop();
             input.set_placeholder("What's working, what's broken, what's missing?", cx)
         });
         let dismiss = |this: &mut Self,

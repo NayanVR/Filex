@@ -187,3 +187,94 @@ fn sidebar_scrolls_past_its_first_childs_margin(cx: &mut TestAppContext) {
     // 40 margin + 200 rows + 8 bottom padding, in a 120 viewport.
     assert_eq!(handle.max_offset().y, px(128.));
 }
+
+/// Presses and releases a key, as GPUI's keyboard clicks need both.
+fn press(key: &'static str, cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+/// FIL-68: Tab walks a prompt's buttons and Enter presses the focused one;
+/// with none focused, Enter still means the default button.
+#[gpui::test]
+fn dialog_buttons_take_the_keyboard(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["a.txt", "b.txt"]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        shortcuts::install(&Default::default(), cx);
+        workspace.update(cx, |ws, cx| window.focus(&ws.focus_handle, cx));
+    });
+    let ask = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |ws, cx| {
+            ws.request_delete(vec![home.join("a.txt")], "a.txt".into(), true, cx)
+        });
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut VisualTestContext| {
+        let open = workspace.read_with(cx, |ws, _| ws.delete_prompt.is_some());
+        (open, home.join("a.txt").exists())
+    };
+    let list_focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| workspace.read(cx).focus_handle.is_focused(window))
+    };
+
+    // First stop: Cancel. Escape works from a button too.
+    for key in ["enter", "space", "escape"] {
+        ask(cx);
+        press("tab", cx);
+        assert!(!list_focused(cx), "Tab didn't reach the dialog");
+        press(key, cx);
+        assert_eq!(state(cx), (false, true), "{key} on Cancel");
+        assert!(list_focused(cx), "focus wasn't given back after {key}");
+    }
+    // Shift+Tab wraps to the last button, Delete.
+    ask(cx);
+    press("shift-tab", cx);
+    press("enter", cx);
+    assert_eq!(state(cx), (false, false), "Delete pressed by keyboard");
+
+    std::fs::write(home.join("a.txt"), b"x").unwrap();
+    ask(cx);
+    press("enter", cx);
+    assert_eq!(
+        state(cx),
+        (false, false),
+        "Enter without focus is the default"
+    );
+}
+
+/// Tab goes from a dialog's field to its buttons and back round.
+#[gpui::test]
+fn tab_cycles_through_a_dialogs_fields_and_buttons(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&[]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        shortcuts::install(&Default::default(), cx);
+        workspace.update(cx, |ws, cx| ws.open_feedback(window, cx));
+    });
+    cx.run_until_parked();
+    let field = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let draft = workspace.read(cx).feedback.as_ref().unwrap();
+            draft.message.focus_handle(cx).is_focused(window)
+        })
+    };
+    let mut seen = vec![field(cx)];
+    for _ in 0..3 {
+        press("tab", cx);
+        seen.push(field(cx));
+    }
+    assert_eq!(seen, [true, false, false, true]);
+    press("tab", cx);
+    press("enter", cx);
+    assert!(
+        workspace.read_with(cx, |ws, _| ws.feedback.is_none()),
+        "Cancel closes it"
+    );
+}

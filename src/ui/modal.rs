@@ -16,6 +16,21 @@ use gpui::{
 use super::button::{Size, Variant};
 use super::theme::Theme;
 
+/// The key context a window adds while a dialog is open: Tab and Shift+Tab
+/// move between its fields and buttons.
+pub const KEY_CONTEXT: &str = "Dialog";
+/// The key context of a focused [`button`], where list shortcuts are off.
+pub const BUTTON_KEY_CONTEXT: &str = "DialogButton";
+
+/// A 2px accent ring outside a 2px gap in the footer's colour.
+fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
+    let ring = |color: Rgba, spread| {
+        BoxShadow::new(px(0.), px(0.), gpui::Hsla::from(color)).spread_radius(px(spread))
+    };
+    // Painted in order, so the gap covers the inner half of the ring.
+    vec![ring(theme.accent, 4.), ring(theme.elevated, 2.)]
+}
+
 /// The panel's padding (`p_6`). The footer band cancels it with negative
 /// margins so it can span the card.
 const PANEL_PADDING: f32 = 24.;
@@ -159,12 +174,25 @@ pub fn buttons(theme: &Theme) -> Div {
 
 /// A dialog button. Secondary first, the default (Primary, or Danger when
 /// it loses data) last. A min width keeps short labels ("No", "Delete")
-/// balanced.
+/// balanced. Tab reaches it ([`KEY_CONTEXT`]) and Enter or Space presses
+/// it, showing the focus ring only for the keyboard.
 pub fn button(
     theme: &Theme,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     variant: Variant,
 ) -> Stateful<Div> {
-    super::button::button(theme, id, label, variant, Size::Regular).min_w(px(96.))
+    let ring = focus_ring(theme);
+    super::button::button(theme, id, label, variant, Size::Regular)
+        .min_w(px(96.))
+        .key_context(BUTTON_KEY_CONTEXT)
+        .tab_index(0)
+        .focus_visible(move |s| s.shadow(ring))
+        // GPUI presses the button on key up. The key down must not reach the
+        // window, where Enter means the default button.
+        .on_key_down(|event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+            }
+        })
 }

@@ -102,6 +102,11 @@ impl SearchInput {
     }
 
     /// Ordinary text fields must not turn empty clipboard actions into file operations.
+    /// Let Tab reach this field (a dialog's fields).
+    pub fn set_tab_stop(&mut self) {
+        self.focus_handle = self.focus_handle.clone().tab_stop(true);
+    }
+
     pub fn set_propagate_empty(&mut self, enabled: bool) {
         self.propagate_empty = enabled;
     }
