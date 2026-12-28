@@ -283,6 +283,10 @@ impl RemoteFs for FtpFs {
             return Err(RemoteError::Exists.into());
         }
         let mut data = self.stream.put_with_stream(path).map_err(error)?;
+        // The library closes an upload in order only once something was
+        // written. Without this, an empty file over TLS ends in a reset,
+        // which the server may report as a failed upload.
+        let _ = data.write(&[]);
         let mut buffer = vec![0; CHUNK];
         loop {
             match source.read(&mut buffer).map_err(unwrap_canceled)? {

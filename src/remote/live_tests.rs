@@ -330,7 +330,8 @@ fn serve(stream: TcpStream, mlsd: bool, tls: Option<Arc<ServerConfig>>) -> Optio
                     }
                     move_it(&mut stream);
                     stream.conn.send_close_notify();
-                    stream.flush().ok()?;
+                    // The client may have closed already.
+                    let _ = stream.flush();
                 }
                 None => move_it(&mut { stream }),
             }
@@ -392,11 +393,13 @@ fn serve(stream: TcpStream, mlsd: bool, tls: Option<Arc<ServerConfig>>) -> Optio
             },
             "STOR" => {
                 let mut bytes = Vec::new();
+                let mut got = Ok(0);
                 let done = data(control.as_mut(), &mut |from| {
-                    let _ = from.read_to_end(&mut bytes);
+                    got = from.read_to_end(&mut bytes);
                 })?;
                 std::fs::write(&path, bytes).ok()?;
-                done
+                // Like real servers: a reset is a failed upload.
+                got.map_or_else(|err| format!("426 {err}"), |_| done)
             }
             "DELE" => reply(std::fs::remove_file(&path)),
             "RMD" => reply(std::fs::remove_dir(&path)),
@@ -447,6 +450,14 @@ fn ftps_asks_about_a_certificate_nobody_vouches_for() {
     // Approved once, known from then on, for files as well as commands.
     let mut fs = ftp.connect(Some("secret"), None).unwrap();
     behaves(&mut fs, ftp.base.to_str().unwrap());
+    // An empty upload must still end in order, or the server may see a reset
+    // (a race, seen on Linux only).
+    for n in 0..20 {
+        let path = ftp.base.join(format!("empty-{n}"));
+        fs.write(path.to_str().unwrap(), &mut std::io::empty(), false)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
     // Another certificate at the same address needs its own approval.
     std::fs::write(
         ftp.dir.path().join("certs"),
