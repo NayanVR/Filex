@@ -479,6 +479,22 @@ segment (lab, one run each): validated load 27.4–27.7 s; warm RSS 581–639 Mi
 mixed p50 / p95 / p99 2.31 / 12.38 / 48.20 ms; typing 2.55 / 5.56 / 44.52 ms;
 slowest fixture p95 63.0 ms (`src`).
 
+**December 28 follow-up (FIL-84), macOS/arm64.** The builder kept a heap string
+and two lists per distinct name, and ran its three passes at once over
+unpacked columns. Names now live in flat arrays and the columns are packed
+before the name index is built. `build-json` on `synth_tree.py --scale 1`
+(2,064,026 entries, 1.61M distinct names), same machine, one run each:
+
+| | Before | After |
+|---|---:|---:|
+| Live heap at its peak (counting allocator) | 688 MiB | 399 MiB |
+| Peak memory footprint | 1,065 MiB | 626 MiB |
+| Build | 10.3–12.7 s | 11.5–12.3 s |
+
+The segment is byte-for-byte the same (`cmp`), and so is one compacted from
+it. The Linux caps above and the 10.3M corpus have not been rerun; at the
+same saving, 10M entries would still exceed the 1.5 GiB budget.
+
 ### Query engine on the Linux corpus
 
 The lab on the daemon's own 2.1M segment, three runs each, same protocol as

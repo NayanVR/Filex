@@ -258,9 +258,13 @@ comes from `filex::context_menu` — pure, GPUI-free, unit-tested — and
   after the right-clicked item, never leaving a partial archive.
 - *Undo:* New Folder and Compress record `AppliedOp::Created`; undo moves
   the item to the trash (it may have gained contents since).
+- *Group By (FIL-42):* None, Name, Date Modified, Type or Size, saved with
+  the sort. Sections come first in the sort order, so each is one contiguous
+  run (`listing/group.rs`) and the list and grid stay virtualized. A
+  section's order flips only when the sort uses the same key.
 - *Left out on purpose:* shell-extension entries (Open with Code, Ask
   Copilot, Edit in Notepad, Show more options, Send to My Phone) per the
-  standalone-app rule; "Group by ›" needs list grouping first (FIL-42);
+  standalone-app rule;
   "Share with ›" is Explorer/OneDrive access management (FIL-43).
 
 ## Phase 2b — Finish the Windows story (parallel track; needs Windows hardware or CI-driven iteration)

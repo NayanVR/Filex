@@ -752,6 +752,9 @@ compaction budget at approximately two million entries**. This is a material
 tradeoff, not a claim that construction has the same memory cost as searching.
 Low-memory and larger-corpus qualification remains a release requirement; partial
 compaction is the next architectural step if the absolute budget is exceeded.
+FIL-84 cut construction memory by about 40% first (flat name arrays, columns
+packed before the name index is built; see index-compact.md), so partial
+compaction is only needed for corpora well beyond the two-million-entry target.
 The 250 MiB warm-daemon target remains unchanged.
 
 The September 12–13 cleanup moves segment construction into a disposable child

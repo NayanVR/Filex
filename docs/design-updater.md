@@ -155,7 +155,8 @@ must be updated by hand once.
   generate the key (design-distribution.md, "Release key").
 - Authenticode check of the MSI once releases are code-signed (FIL-9), as a
   second gate next to Ed25519.
-- Index-source trait in the daemon (FIL-33) — prerequisite for an MFT helper.
+- An MFT helper would implement `daemon/source.rs`'s `IndexSource` (FIL-33)
+  and pass its contract tests; the builder and server need no change.
 - Other users' sessions: their Filex is terminated without warning during an
   install. Acceptable for now (rare); a per-session notice would need the
   service to message other sessions.

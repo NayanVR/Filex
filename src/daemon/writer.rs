@@ -188,9 +188,6 @@ pub(super) fn start(
         .spawn(move || {
             while let Ok(request) = build_rx.recv() {
                 let result = builder::build(request, &worker_stop);
-                // A walk's dictionaries can reach hundreds of MiB; without
-                // this the allocator keeps them for good (FIL-85).
-                crate::catalog::storage::release_unused_memory();
                 if worker_commands.send(Command::Built(result)).is_err() {
                     break;
                 }
@@ -512,7 +509,14 @@ impl Writer {
                 let batch = self.collect_batch(paths, remove);
                 (self.apply_batch(batch), None)
             }
-            Command::Built(result) => self.finish_build(result),
+            Command::Built(result) => {
+                let (deltas, replacement) = self.finish_build(result);
+                let flow = self.commit(deltas, replacement);
+                // The builder is idle and the old generation just went: hand
+                // back what both used, or the allocator keeps it (FIL-85).
+                crate::catalog::storage::release_unused_memory();
+                return flow;
+            }
         };
         self.commit(deltas, replacement)
     }
@@ -959,10 +963,6 @@ fn retire(
     }
 }
 
-/// Successive segment-build failures double the wait, capped at
-/// `BUILD_RETRY_LIMIT`. A persistent failure (a worker whose segment this
-/// build cannot open, a full disk) otherwise re-walks every root on a fixed
-/// 30s cycle forever, which costs a saturated core and publishes nothing.
 /// A build failed because the worker is a newer build *and* the binary on
 /// disk really changed. Both, so a version check that misfires within one
 /// build backs off like any failure instead of restarting in a loop.
@@ -970,6 +970,10 @@ fn must_restart(error: &anyhow::Error) -> bool {
     error.is::<super::builder::WorkerSkew>() && super::executable::replaced_since_startup()
 }
 
+/// Successive segment-build failures double the wait, capped at
+/// `BUILD_RETRY_LIMIT`. A persistent failure (a worker whose segment this
+/// build cannot open, a full disk) otherwise re-walks every root on a fixed
+/// 30s cycle forever, which costs a saturated core and publishes nothing.
 fn next_retry_delay(previous: Duration) -> Duration {
     previous.saturating_mul(2).min(BUILD_RETRY_LIMIT)
 }
