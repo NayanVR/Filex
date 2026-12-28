@@ -270,6 +270,7 @@ labels! {
         SortBy = "sort_by",
         SortAscending = "sort_ascending",
         DirsFirst = "dirs_first",
+        GroupBy = "group_by",
         GridZoom = "grid_zoom",
         PreviewOpen = "preview_open",
         ShowHidden = "show_hidden",
@@ -526,6 +527,8 @@ events! {
         sort_by: &'static str,
         sort_ascending: bool,
         dirs_first: bool,
+        /// none, name, modified, kind, size.
+        group_by: &'static str,
         show_hidden: bool,
         index_system: bool,
         exclude_dev: bool,

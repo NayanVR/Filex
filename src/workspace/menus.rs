@@ -643,6 +643,7 @@ impl Workspace {
             Command::SetAscending(ascending) => {
                 self.update_settings(cx, |s| s.sort.ascending = ascending)
             }
+            Command::SetGroup(group) => self.update_settings(cx, |s| s.sort.group = group),
             Command::OpenInApp(_) => {
                 if let (Some(path), Some(app)) = (path, app)
                     && self.validate_search_paths(std::slice::from_ref(&path), cx)
@@ -681,7 +682,7 @@ impl Workspace {
         }
     }
 
-    fn update_settings(
+    pub(super) fn update_settings(
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut filex::settings::Settings),

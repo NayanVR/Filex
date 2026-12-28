@@ -3,7 +3,7 @@
 //! lengths and never listed. `share_diagnostics` is never reported:
 //! consent is applied, not measured.
 
-use crate::settings::{AccentColor, Density, Settings, SortBy, ThemeMode, ViewMode};
+use crate::settings::{AccentColor, Density, GroupBy, Settings, SortBy, ThemeMode, ViewMode};
 
 use super::catalog::{SettingChanged, SettingKey, SettingValue, SettingsSnapshot};
 
@@ -54,6 +54,16 @@ pub fn sort_label(by: SortBy) -> &'static str {
     }
 }
 
+pub fn group_label(by: GroupBy) -> &'static str {
+    match by {
+        GroupBy::None => "none",
+        GroupBy::Name => "name",
+        GroupBy::Modified => "modified",
+        GroupBy::Kind => "kind",
+        GroupBy::Size => "size",
+    }
+}
+
 pub fn snapshot(s: &Settings) -> SettingsSnapshot {
     SettingsSnapshot {
         theme: theme_label(s.theme),
@@ -65,6 +75,7 @@ pub fn snapshot(s: &Settings) -> SettingsSnapshot {
         sort_by: sort_label(s.sort.by),
         sort_ascending: s.sort.ascending,
         dirs_first: s.sort.directories_first,
+        group_by: group_label(s.sort.group),
         show_hidden: s.show_hidden_files,
         index_system: s.index_system_files,
         exclude_dev: s.exclude_dev_folders,
@@ -117,6 +128,7 @@ pub fn changes(old: &Settings, new: &Settings) -> Vec<SettingChanged> {
     label!(SortBy, sort_label, sort.by);
     flag!(SortAscending, sort.ascending);
     flag!(DirsFirst, sort.directories_first);
+    label!(GroupBy, group_label, sort.group);
     if old.grid_zoom != new.grid_zoom {
         push(
             SettingKey::GridZoom,

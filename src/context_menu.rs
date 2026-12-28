@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use crate::settings::{FolderIcon, SortBy, SortSettings, ViewMode};
+use crate::settings::{FolderIcon, GroupBy, SortBy, SortSettings, ViewMode};
 
 /// How long the pointer must rest on a submenu row before the submenu
 /// opens, and on another row before an open one closes. Windows' default
@@ -50,6 +50,8 @@ pub enum Command {
     Zoom(i8),
     SetSort(SortBy),
     SetAscending(bool),
+    /// Split listings into sections.
+    SetGroup(GroupBy),
     /// Launch the target in the `n`th app of the Open With list.
     OpenInApp(usize),
     /// The OS's own application chooser.
@@ -93,6 +95,7 @@ impl Command {
             Self::Zoom(_) => "zoom",
             Self::SetSort(_) => "set_sort",
             Self::SetAscending(_) => "set_ascending",
+            Self::SetGroup(_) => "set_group",
             Self::OpenInApp(_) => "open_in_app",
             Self::ChooseOtherApp => "choose_other_app",
             Self::MoveFavorite(_) => "move_favorite",
@@ -110,6 +113,7 @@ pub enum Submenu {
     OpenWith,
     View,
     SortBy,
+    GroupBy,
 }
 
 /// One activatable row (or one button of the icon bar).
@@ -441,6 +445,7 @@ pub fn background_menu(facts: BackgroundFacts, caps: Capabilities) -> Vec<Row> {
     let mut rows = vec![
         Row::Item(Item::submenu("View", Submenu::View).icon("icons/layout-grid.svg")),
         Row::Item(Item::submenu("Sort By", Submenu::SortBy).icon("icons/arrow-up-down.svg")),
+        Row::Item(Item::submenu("Group By", Submenu::GroupBy).icon("icons/list.svg")),
         Row::Separator,
         // The submenu held one item; a row of its own is one click less.
         Row::Item(
@@ -568,6 +573,19 @@ pub fn static_submenu(submenu: Submenu, view: ViewMode, sort: SortSettings) -> V
                 Row::Item(
                     Item::new(Command::SetAscending(false), "Descending").checked(!sort.ascending),
                 ),
+            ]
+        }
+        Submenu::GroupBy => {
+            let by = |key: GroupBy, label: &'static str| {
+                Row::Item(Item::new(Command::SetGroup(key), label).checked(sort.group == key))
+            };
+            vec![
+                by(GroupBy::None, "None"),
+                Row::Separator,
+                by(GroupBy::Name, "Name"),
+                by(GroupBy::Modified, "Date Modified"),
+                by(GroupBy::Kind, "Type"),
+                by(GroupBy::Size, "Size"),
             ]
         }
         Submenu::OpenWith => Vec::new(),
@@ -926,6 +944,7 @@ mod tests {
             by: SortBy::Size,
             ascending: false,
             directories_first: true,
+            group: GroupBy::Kind,
         };
         let checked = |rows: Vec<Row>| -> Vec<Command> {
             rows.into_iter()
@@ -942,6 +961,10 @@ mod tests {
         assert_eq!(
             checked(static_submenu(Submenu::SortBy, ViewMode::List, sort)),
             [Command::SetSort(SortBy::Size), Command::SetAscending(false)]
+        );
+        assert_eq!(
+            checked(static_submenu(Submenu::GroupBy, ViewMode::List, sort)),
+            [Command::SetGroup(GroupBy::Kind)]
         );
     }
 

@@ -15,8 +15,8 @@ use gpui::{
 
 use filex::drives::{Drive, DriveKind};
 use filex::listing::{
-    Entry, Listing, backfill, display_path, format_modified, format_size, format_timestamp,
-    read_dir_names, read_dir_sorted, sort_needs_metadata,
+    Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified, format_size,
+    format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
 };
 use filex::ops::{self, FileOp};
 use filex::recents::Recents;
@@ -534,6 +534,8 @@ struct Workspace {
     /// is in flight, so the previous listing stays on screen.
     listed_dir: PathBuf,
     entries: Vec<Entry>,
+    /// `entries`' "Group By" sections; set wherever `entries` is.
+    groups: Groups,
     /// `entries` are a names-first listing whose size, mtime and hidden
     /// flags are still being backfilled (FIL-25); rows leave those blank.
     meta_pending: bool,
@@ -700,9 +702,8 @@ struct Workspace {
     /// reload lists it.
     pending_rename: Option<String>,
     browse_scroll: UniformListScrollHandle,
-    /// Entries per `browse_scroll` row as of the last render: 1 in list
-    /// view, the column count in grid view (whose rows are card strips).
-    browse_cols: usize,
+    /// How entries sit on `browse_scroll` rows as of the last render.
+    browse_layout: Layout,
     results_scroll: UniformListScrollHandle,
     /// Scroll handle for the virtualized Magic plan list.
     magic_scroll: UniformListScrollHandle,
@@ -952,6 +953,7 @@ impl Workspace {
             cwd: cwd.clone(),
             listed_dir: PathBuf::new(),
             entries: Vec::new(),
+            groups: Groups::default(),
             meta_pending: false,
             backfill_cancel: Default::default(),
             load_error: None,
@@ -1034,7 +1036,7 @@ impl Workspace {
             menu_focus_restore: None,
             pending_rename: None,
             browse_scroll: UniformListScrollHandle::new(),
-            browse_cols: 1,
+            browse_layout: Layout::LIST,
             results_scroll: UniformListScrollHandle::new(),
             magic_scroll: UniformListScrollHandle::new(),
             browse_scrollbar: ui::scrollbar::ScrollbarState::new(),

@@ -12,6 +12,7 @@ impl Workspace {
             cwd: std::mem::take(&mut self.cwd),
             listed_dir: std::mem::take(&mut self.listed_dir),
             entries: std::mem::take(&mut self.entries),
+            groups: std::mem::take(&mut self.groups),
             meta_pending: self.meta_pending,
             load_error: self.load_error.take(),
             selection: std::mem::take(&mut self.selection),
@@ -27,6 +28,7 @@ impl Workspace {
         self.cwd = snap.cwd;
         self.listed_dir = snap.listed_dir;
         self.entries = snap.entries;
+        self.groups = snap.groups;
         self.meta_pending = snap.meta_pending;
         self.load_error = snap.load_error;
         self.selection = snap.selection;

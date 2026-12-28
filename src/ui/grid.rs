@@ -30,6 +30,9 @@ const NAME_HEIGHT: f32 = NAME_LINE_HEIGHT * 2.;
 /// Gap between cards (and the row's own inset).
 pub const CARD_GAP: f32 = 8.;
 
+/// Room for a "Group By" heading above a strip of cards.
+pub const HEADING_HEIGHT: f32 = 28.;
+
 /// The icon edge for a (possibly out-of-range) zoom step.
 pub fn card_size(zoom: u8) -> f32 {
     CARD_SIZES[(zoom as usize).min(CARD_SIZES.len() - 1)]

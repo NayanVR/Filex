@@ -239,6 +239,7 @@ impl Workspace {
             self.renaming = None;
         }
         self.entries = entries;
+        self.regroup(cx);
         self.meta_pending = false;
         self.refresh_preview(cx);
         cx.notify();
@@ -249,6 +250,7 @@ impl Workspace {
     fn show_load_error(&mut self, path: &Path, err: String, cx: &mut Context<Self>) {
         self.listed_dir = path.to_path_buf();
         free_listing(std::mem::take(&mut self.entries), cx);
+        self.groups = Groups::default();
         self.selection.clear();
         self.load_error = Some(err.into());
         self.sync_folder_watch();
@@ -262,11 +264,19 @@ impl Workspace {
         }
     }
 
-    /// Center browse entry `ix`. The grid's list rows are card strips,
-    /// so an entry index must become its row index first.
+    /// Center browse entry `ix`. Rows can be card strips or section
+    /// headings, so an entry index must become its row index first.
     fn scroll_browse_to(&self, ix: usize) {
-        self.browse_scroll
-            .scroll_to_item(browse_row(ix, self.browse_cols), ScrollStrategy::Center);
+        self.browse_scroll.scroll_to_item(
+            self.groups.row_of(ix, self.browse_layout),
+            ScrollStrategy::Center,
+        );
+    }
+
+    /// Find the sections of the listing just installed. It was sorted with
+    /// the current settings: a change to them drops loads in flight.
+    fn regroup(&mut self, cx: &gpui::App) {
+        self.groups = Groups::new(&self.entries, &self.settings.read(cx).settings().sort);
     }
 
     /// After a tab switch: re-issue the load that was in flight when the
@@ -315,6 +325,7 @@ impl Workspace {
         self.cwd = path.to_path_buf();
         self.listed_dir = path.to_path_buf();
         let old = std::mem::replace(&mut self.entries, entries);
+        self.regroup(cx);
         self.meta_pending = false;
         self.load_error = None;
         if keep && !changed {
@@ -448,12 +459,12 @@ impl Workspace {
     /// PageUp / PageDown (`direction` ±1): move by one screen of rows, in
     /// both the list and the grid.
     pub(super) fn page_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let (handle, cols) = if self.query.is_empty() {
-            (&self.browse_scroll, self.browse_cols)
+        let (handle, rows, cols) = if self.query.is_empty() {
+            let layout = self.browse_layout;
+            (&self.browse_scroll, self.groups.rows(layout), layout.cols)
         } else {
-            (&self.results_scroll, 1)
+            (&self.results_scroll, self.results.len(), 1)
         };
-        let rows = self.active_list_len().div_ceil(cols.max(1));
         let step = match handle.0.borrow().last_item_size {
             Some(size) => page_items(
                 f32::from(size.item.height),
@@ -802,12 +813,6 @@ impl Workspace {
     }
 }
 
-/// The `uniform_list` row holding browse entry `ix` when each row holds
-/// `cols` entries.
-fn browse_row(ix: usize, cols: usize) -> usize {
-    ix / cols.max(1)
-}
-
 /// Entries in one screen: whole rows visible in `viewport_h`, given the
 /// list's `content_h` spread over `rows` uniform rows of `cols` entries.
 fn page_items(viewport_h: f32, content_h: f32, rows: usize, cols: usize) -> usize {
@@ -820,7 +825,7 @@ fn page_items(viewport_h: f32, content_h: f32, rows: usize, cols: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{browse_row, page_items};
+    use super::page_items;
 
     /// Regression (FIL-27 §3): PageDown did nothing; a page is the rows that
     /// fit on screen, times the grid's columns.
@@ -830,17 +835,5 @@ mod tests {
         assert_eq!(page_items(500., 2000., 10, 6), 12); // 200 px cards, 2.5 rows
         assert_eq!(page_items(100., 2000., 10, 6), 6); // card taller than view
         assert_eq!(page_items(500., 0., 0, 1), 1);
-    }
-
-    /// Regression: reveal/arrow keys in grid view scrolled to row `ix`
-    /// (an entry index), landing far below the selected card.
-    #[test]
-    fn grid_entries_map_to_their_card_row() {
-        assert_eq!(browse_row(0, 6), 0);
-        assert_eq!(browse_row(5, 6), 0);
-        assert_eq!(browse_row(6, 6), 1);
-        assert_eq!(browse_row(47, 6), 7);
-        assert_eq!(browse_row(47, 1), 47);
-        assert_eq!(browse_row(3, 0), 3);
     }
 }

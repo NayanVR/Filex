@@ -452,7 +452,7 @@ impl Workspace {
                 // selection float off the pane edges, Finder-style (the header
                 // and list share it, so their columns stay aligned).
                 ViewMode::List => {
-                    self.browse_cols = 1;
+                    self.browse_layout = Layout::LIST;
                     div()
                         .flex()
                         .flex_col()

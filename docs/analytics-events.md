@@ -32,6 +32,7 @@ Settings at launch: which defaults people keep. Lists are counts.
 | `sort_by` | id | name, size, modified, kind. |
 | `sort_ascending` | bool |  |
 | `dirs_first` | bool |  |
+| `group_by` | id | none, name, modified, kind, size. |
 | `show_hidden` | bool |  |
 | `index_system` | bool |  |
 | `exclude_dev` | bool |  |
@@ -326,7 +327,7 @@ A setting changed.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
+| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| group_by \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
 | `value` | id \| bool \| int (list length) |  |
 
 ## `onboarding_step`

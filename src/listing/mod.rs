@@ -5,11 +5,14 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 
-use crate::settings::{SortBy, SortSettings};
+use crate::settings::{GroupBy, SortBy, SortSettings};
 
 mod date_order;
+mod group;
 mod platform;
 pub mod watch;
+
+pub use group::{Groups, Layout, Line};
 
 /// A single directory entry, sorted for display. GUI-free so it can be unit
 /// tested and later swapped to be fed from the volume index.
@@ -74,6 +77,7 @@ pub struct Listing {
 /// rows moving once it lands, so it is read in one phase.
 pub fn sort_needs_metadata(sort: &SortSettings) -> bool {
     matches!(sort.by, SortBy::Size | SortBy::Modified)
+        || matches!(sort.group, GroupBy::Size | GroupBy::Modified)
 }
 
 /// Phase one of the two-phase listing (FIL-25): names first, ordered by
@@ -150,9 +154,18 @@ fn entry(name: String, path: PathBuf, is_dir: bool, metadata: Option<&std::fs::M
 /// Order `entries` per the sort settings. The `ascending` flag reverses
 /// only the primary key: directories stay grouped first when
 /// `directories_first` is set, and equal keys always tie-break by name
-/// ascending so reversed orders don't scramble within groups.
+/// ascending so reversed orders don't scramble within groups. With "Group
+/// By" on, sections come before everything else.
 pub fn sort_entries(entries: &mut [Entry], sort: &SortSettings) {
-    entries.sort_by(|a, b| compare_entries(a, b, sort));
+    if sort.group == GroupBy::None {
+        entries.sort_by(|a, b| compare_entries(a, b, sort));
+        return;
+    }
+    let grouper = group::Grouper::new(sort);
+    entries.sort_by(|a, b| {
+        let sections = grouper.rank(a).cmp(&grouper.rank(b));
+        sections.then_with(|| compare_entries(a, b, sort))
+    });
 }
 
 fn compare_entries(a: &Entry, b: &Entry, sort: &SortSettings) -> Ordering {
@@ -193,8 +206,18 @@ fn name_order(a: &Entry, b: &Entry) -> Ordering {
 /// Kind sorting groups by [`FileKind`] (in declaration order), then by
 /// extension so e.g. all `.png`s sit together within Image.
 fn kind_rank(entry: &Entry) -> (u8, String) {
-    let kind = FileKind::of(&entry.name, entry.is_dir);
-    let rank = match kind {
+    let rank = kind_order(FileKind::of(&entry.name, entry.is_dir));
+    let ext = entry
+        .name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    (rank, ext)
+}
+
+/// The order kinds are listed in.
+fn kind_order(kind: FileKind) -> u8 {
+    match kind {
         FileKind::Directory => 0,
         FileKind::Image => 1,
         FileKind::Video => 2,
@@ -203,13 +226,7 @@ fn kind_rank(entry: &Entry) -> (u8, String) {
         FileKind::Code => 5,
         FileKind::Document => 6,
         FileKind::Other => 7,
-    };
-    let ext = entry
-        .name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-    (rank, ext)
+    }
 }
 
 /// Broad category of a file, derived from its extension — drives the
@@ -750,6 +767,7 @@ mod tests {
             by: SortBy::Size,
             ascending: false,
             directories_first: true,
+            group: GroupBy::None,
         };
         let mut entries = vec![
             sized("small.txt", 1),
@@ -773,6 +791,7 @@ mod tests {
             by: SortBy::Name,
             ascending: true,
             directories_first: false,
+            group: GroupBy::None,
         };
         let mut entries = vec![entry("zeta", true), entry("alpha.txt", false)];
         sort_entries(&mut entries, &sort);
@@ -785,6 +804,7 @@ mod tests {
             by: SortBy::Modified,
             ascending: true,
             directories_first: true,
+            group: GroupBy::None,
         };
         let epoch = SystemTime::UNIX_EPOCH;
         let mut old = entry("old.txt", false);
@@ -811,6 +831,7 @@ mod tests {
             by: SortBy::Kind,
             ascending: true,
             directories_first: true,
+            group: GroupBy::None,
         };
         let mut entries = vec![
             entry("b.txt", false),
@@ -898,6 +919,18 @@ mod tests {
         assert!(!needs(SortBy::Kind));
         assert!(needs(SortBy::Size));
         assert!(needs(SortBy::Modified));
+        for (group, needed) in [
+            (GroupBy::Name, false),
+            (GroupBy::Kind, false),
+            (GroupBy::Modified, true),
+            (GroupBy::Size, true),
+        ] {
+            let sort = SortSettings {
+                group,
+                ..SortSettings::default()
+            };
+            assert_eq!(sort_needs_metadata(&sort), needed, "{group:?}");
+        }
     }
 
     /// On Windows the enumeration carries the metadata, so the first read

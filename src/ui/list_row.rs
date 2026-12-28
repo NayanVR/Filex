@@ -237,6 +237,21 @@ pub fn match_ranges(name: &str, words: &[String]) -> Vec<std::ops::Range<usize>>
     merged
 }
 
+/// A "Group By" section's heading, sitting at the foot of its space so it
+/// reads as belonging to the rows below.
+pub fn group_heading(theme: &Theme, height: f32, label: impl Into<SharedString>) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_end()
+        .px_3()
+        .pb_1()
+        .h(px(height))
+        .text_xs()
+        .text_color(theme.text_dim)
+        .child(label.into())
+}
+
 /// The common list-row container: fixed height, selection background,
 /// hover feedback. Callers chain their cells (icon, name, detail
 /// column) and an `.on_click` handler onto the returned element.

@@ -114,6 +114,38 @@ fn reveal_selects_the_target_after_the_load(cx: &mut TestAppContext) {
     });
 }
 
+/// FIL-42: "Group By" re-reads the folder into sections, the arrow keys step
+/// over headings, and a tab keeps its sections while in the background.
+#[gpui::test]
+fn grouping_splits_the_listing_into_sections(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["docs/", "a.txt", "b.png", "c.txt"]);
+    let (workspace, cx) = open(&home, cx);
+    workspace.update(cx, |ws, cx| {
+        ws.update_settings(cx, |s| s.sort.group = filex::settings::GroupBy::Kind)
+    });
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["docs", "b.png", "a.txt", "c.txt"]);
+    // Folders, Images, Documents, each under its own heading.
+    let rows =
+        |cx: &VisualTestContext| workspace.read_with(cx, |ws, _| ws.groups.rows(ws.browse_layout));
+    assert_eq!(rows(cx), 7);
+    workspace.update(cx, |ws, cx| {
+        ws.move_selection(1, false, cx);
+        ws.move_selection(1, false, cx);
+        assert_eq!(ws.selection.lead(), Some(1));
+        ws.open_tab(home.join("docs"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(cx), 0);
+    workspace.update(cx, |ws, cx| ws.activate_tab(0, cx));
+    assert_eq!(rows(cx), 7);
+    workspace.update(cx, |ws, cx| {
+        ws.update_settings(cx, |s| s.view = ViewMode::Grid)
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(cx), 3);
+}
+
 /// FIL-17: dragging the divider changes the panel's width live, and the
 /// width is saved once the drag ends.
 #[gpui::test]
