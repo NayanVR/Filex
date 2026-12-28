@@ -51,9 +51,17 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let theme = *cx.theme();
         let input = self.input.read(cx);
-        let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let content = if input.masked {
+            MASK.to_string()
+                .repeat(input.content.chars().count())
+                .into()
+        } else {
+            input.content.clone()
+        };
+        let shown =
+            |range: &Range<usize>| input.shown_offset(range.start)..input.shown_offset(range.end);
+        let selected_range = shown(&input.selected_range);
+        let cursor = input.shown_offset(input.cursor_offset());
         let prev_scroll = input.scroll_offset;
         let style = window.text_style();
 
@@ -71,7 +79,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = input.marked_range.as_ref().map(shown) {
             vec![
                 TextRun {
                     len: marked_range.start,

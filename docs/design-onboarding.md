@@ -106,6 +106,11 @@ moves — the same model as the prototype, so the port is line-for-line.
 - **Reduced motion** (`App::reduce_motion`): each scene renders its settled
   frame and no frames are requested.
 
+**Animated text sizes move in half-point steps** (`half_point`, FIL-57). GPUI
+keeps every glyph size it has ever drawn, for good, so text whose size changed
+smoothly added 122 MB in 36 seconds on the loading screen. Animate position and
+opacity freely; round any animated font size.
+
 Only opacity, position, size and two-stop linear gradients are animated.
 gpui-ce has no text gradients, so "Instantly." is solid brand blue.
 

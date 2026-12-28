@@ -376,18 +376,25 @@ impl Workspace {
     /// cached or in flight). Called from the list processor, so only
     /// rows that actually render ever spawn work.
     pub(super) fn request_thumbnail(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.thumbnails.start(&path) {
+        // One download at a time, and only for rows on screen now: finishing
+        // one repaints, and the repaint asks for the next.
+        let from_server = is_remote(&path);
+        if from_server && self.remote_thumbnail || !self.thumbnails.start(&path) {
             return;
         }
+        self.remote_thumbnail |= from_server;
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
-                    async move { thumbnails::load(&path) }
+                    async move { thumbnails::load(&servers::readable(&path)?) }
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if from_server {
+                    this.remote_thumbnail = false;
+                }
                 this.thumbnails.finish(&path, decoded);
                 if this.thumbnails.is_idle() {
                     this.purge_after_thumbnails(cx);
@@ -537,6 +544,10 @@ impl Workspace {
             }
         } else {
             if self.picker_activate_file(&path, None, cx) {
+                return;
+            }
+            if is_remote(&path) {
+                self.open_from_server(path, cx);
                 return;
             }
             let opened = open_with_default_app(&path);
@@ -792,7 +803,7 @@ impl Workspace {
     /// off-thread when the selection moved (or clearing it when the panel
     /// is closed / nothing is selected). Called after selection changes.
     pub(super) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        self.sync_quick_look();
+        self.sync_quick_look(cx);
         if !self.settings.read(cx).settings().preview_open {
             self.preview_meta = None;
             self.clear_tag_state();

@@ -245,6 +245,14 @@ labels! {
         Failed = "failed",
     }
 
+    /// How Filex reached a server.
+    pub enum ServerProtocol {
+        Share = "share",
+        Sftp = "sftp",
+        Ftp = "ftp",
+        Ftps = "ftps",
+    }
+
     /// A tab being opened or closed.
     pub enum TabAction {
         Opened = "opened",
@@ -420,6 +428,17 @@ impl SearchFilter {
             F::Ext(_) => Self::Ext,
             F::Size(_) => Self::Size,
             F::Modified(_) => Self::Modified,
+        }
+    }
+}
+
+impl ServerProtocol {
+    pub fn of(scheme: crate::remote::Scheme) -> Self {
+        use crate::remote::Scheme;
+        match scheme {
+            Scheme::Sftp => Self::Sftp,
+            Scheme::Ftp => Self::Ftp,
+            Scheme::Ftps => Self::Ftps,
         }
     }
 }
@@ -762,6 +781,7 @@ events! {
     /// A Connect to Server attempt finished (the address is never sent).
     ServerConnect => "server_connect" {
         outcome: ConnectOutcome,
+        protocol: ServerProtocol,
     }
 
     /// A tab was opened or closed.

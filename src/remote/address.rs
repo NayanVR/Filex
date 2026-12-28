@@ -243,6 +243,12 @@ pub fn is_remote(path: &Path) -> bool {
     path.components().next() == Some(Component::Normal(OsStr::new(REMOTE_ROOT)))
 }
 
+/// Whether both are on this computer, or both on the same server.
+pub fn same_machine(a: &Path, b: &Path) -> bool {
+    let server = |path| RemotePath::of(path).map(|place| place.server);
+    server(a) == server(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +319,8 @@ mod tests {
             assert!(child.starts_with(&path));
             assert_eq!(RemotePath::of(&child).unwrap().name(), "x y");
             assert_eq!(child.parent(), Some(path.as_path()));
+            assert!(same_machine(&child, &path));
+            assert!(!same_machine(&child, Path::new("/x")));
         }
         assert!(!is_remote(Path::new("/srv")));
         assert!(!is_remote(Path::new("")));

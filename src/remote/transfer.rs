@@ -291,10 +291,11 @@ impl Place {
                 Kind::Dir => std::fs::remove_dir(path),
                 // On Windows a link to a folder goes as a folder does.
                 _ => std::fs::remove_file(path).or_else(|err| {
-                    let is_link = matches!(kind, Kind::Link { .. });
-                    is_link
-                        .then(|| std::fs::remove_dir(path))
-                        .unwrap_or(Err(err))
+                    if matches!(kind, Kind::Link { .. }) {
+                        std::fs::remove_dir(path)
+                    } else {
+                        Err(err)
+                    }
                 }),
             }
             .with_context(|| format!("deleting {}", path.display())),

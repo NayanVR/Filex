@@ -26,6 +26,12 @@ pub fn fingerprint(key: &[u8]) -> String {
     format!("SHA256:{}", STANDARD_NO_PAD.encode(hash))
 }
 
+/// A file name standing for `bytes`.
+pub fn digest_name(bytes: &[u8]) -> String {
+    let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
+    hash.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The key's type name (`ssh-ed25519`), the first string of its wire format
 /// (RFC 4253 §6.6: a big-endian length, then the bytes).
 pub fn key_type(key: &[u8]) -> Option<&str> {

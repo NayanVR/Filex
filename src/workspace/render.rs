@@ -432,7 +432,9 @@ impl Workspace {
         if self.at_this_pc() {
             return self.render_this_pc(cx);
         }
-        let inner = if let Some(err) = &self.load_error {
+        let inner = if let Some(err) = self.load_error.clone().filter(|_| is_remote(&self.cwd)) {
+            self.render_server_error(err, cx)
+        } else if let Some(err) = &self.load_error {
             ui::pane::message_state(
                 cx.theme(),
                 "icons/triangle-alert.svg",
@@ -716,6 +718,7 @@ impl Workspace {
     /// Enter answers with their default button.
     fn prompt_open(&self) -> bool {
         self.delete_prompt.is_some()
+            || self.edited_prompt.is_some()
             || self.conflict.is_some()
             || (self.picker.as_ref()).is_some_and(|picker| picker.replace.is_some())
     }
@@ -791,6 +794,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                 if this.delete_prompt.is_some() {
                     this.resolve_delete(true, cx);
+                } else if this.edited_prompt.is_some() {
+                    this.resolve_edited(true, cx);
                 } else if this.conflict.is_some() {
                     this.resolve_conflict(true, cx);
                 } else if this.renaming.is_some() {
@@ -897,6 +902,8 @@ impl Render for Workspace {
                         this.close_scope_menu(cx);
                     } else if this.delete_prompt.is_some() {
                         this.resolve_delete(false, cx);
+                    } else if this.edited_prompt.is_some() {
+                        this.resolve_edited(false, cx);
                     } else if this.conflict.is_some() {
                         this.resolve_conflict(false, cx);
                     } else if this.connect.is_some() {
@@ -1041,6 +1048,7 @@ impl Render for Workspace {
             .children(self.render_delete_modal(cx))
             .children(self.render_feedback_modal(cx))
             .children(self.render_connect_modal(cx))
+            .children(self.render_edited_modal(cx))
             .children(self.render_picker_filter_menu(cx))
             .children(self.render_picker_replace_modal(cx))
             .children(reveal.and_then(|t| self.render_reveal(t, cx)))

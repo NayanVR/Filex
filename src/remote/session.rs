@@ -203,6 +203,20 @@ pub fn servers() -> Vec<Server> {
     servers
 }
 
+/// Where `url` leads if someone is already signed in there: no connecting,
+/// no waiting. `None` also when it names only a server, whose starting
+/// folder the server has to tell.
+pub fn known_place(url: &RemoteUrl) -> Option<PathBuf> {
+    let same = |server: &Server| {
+        let (a, b) = (server, &url.server);
+        (a.scheme, &a.host, a.port) == (b.scheme, &b.host, b.port)
+            && (b.user.is_empty() || a.user == b.user)
+    };
+    let server = servers().into_iter().find(same)?;
+    let path = url.path.clone()?;
+    Some(RemotePath { server, path }.to_path())
+}
+
 /// Sign out: drop the connections, and the password from memory. Work in
 /// progress finishes on the connection it holds.
 pub fn disconnect(server: &Server) {
@@ -394,6 +408,11 @@ mod tests {
         let root = FakeFs::default().serve("bye.test");
         let server = RemotePath::of(&root).unwrap().server;
         assert!(servers().contains(&server));
+        let known = |text: &str| known_place(&RemoteUrl::parse(text).unwrap());
+        assert_eq!(known("sftp://bye.test/a b"), Some(root.join("a b")));
+        assert_eq!(known("sftp://test@bye.test/a"), Some(root.join("a")));
+        assert_eq!(known("sftp://other@bye.test/a"), None);
+        assert_eq!(known("sftp://bye.test"), None);
         disconnect(&server);
         assert!(!servers().contains(&server));
     }

@@ -4,7 +4,11 @@
 
 use super::address::Server;
 
+/// `None` without a user name: nothing is ever saved for nobody.
 fn entry(server: &Server) -> Option<keyring::Entry> {
+    if server.user.is_empty() {
+        return None;
+    }
     keyring::Entry::new("Filex", &server.url())
         .inspect_err(|err| tracing::warn!("no keychain: {err}"))
         .ok()

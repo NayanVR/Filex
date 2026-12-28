@@ -177,6 +177,8 @@ pub(super) fn open_workspace_window(
                     tracing::debug!(active, "window activation");
                     if !active {
                         ws.deactivated_mid_drag(window, cx);
+                    } else {
+                        ws.check_edited_copies(cx);
                     }
                 })
                 .detach();

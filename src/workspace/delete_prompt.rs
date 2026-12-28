@@ -65,6 +65,8 @@ impl Workspace {
         if paths.is_empty() {
             return;
         }
+        // Servers have no trash.
+        let permanent = permanent || paths.iter().any(|path| is_remote(path));
         let confirm = self.settings.read(cx).settings().confirm_delete;
         if needs_prompt(permanent, confirm) {
             self.delete_prompt = Some(DeletePrompt {

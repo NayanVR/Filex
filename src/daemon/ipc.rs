@@ -371,7 +371,9 @@ pub fn notify_applied(applied: &crate::ops::AppliedOp) {
         AppliedOp::Deleted { original, .. } => vec![original.clone()],
         AppliedOp::Created { path } => vec![path.clone()],
     };
-    let _ = queue.try_send(paths);
+    // A server's files aren't indexed.
+    let local = |path: &PathBuf| !crate::remote::is_remote(path);
+    let _ = queue.try_send(paths.into_iter().filter(local).collect());
 }
 
 #[cfg(test)]

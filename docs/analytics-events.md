@@ -306,6 +306,7 @@ A Connect to Server attempt finished (the address is never sent).
 | Property | Type | Meaning |
 |---|---|---|
 | `outcome` | connected \| cancelled \| failed |  |
+| `protocol` | share \| sftp \| ftp \| ftps |  |
 
 ## `tab_changed`
 

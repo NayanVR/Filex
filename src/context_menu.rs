@@ -491,6 +491,48 @@ pub fn background_menu(facts: BackgroundFacts, caps: Capabilities) -> Vec<Row> {
     rows
 }
 
+/// `rows` for something on an SFTP or FTP server: without what needs a file
+/// on this computer, and calling a delete what it is there. "Disconnect" is
+/// signing out, on every system.
+pub fn on_server(rows: Vec<Row>) -> Vec<Row> {
+    let works = |item: &Item| {
+        !matches!(
+            item.command,
+            Command::Share
+                | Command::ShareOnNetwork
+                | Command::CompressToZip
+                | Command::IndexFolder
+                | Command::EditTags
+                | Command::OpenInTerminal
+        ) && item.submenu != Some(Submenu::OpenWith)
+    };
+    let reword = |mut item: Item| {
+        match item.command {
+            Command::Delete => item.label = "Delete…".into(),
+            Command::Disconnect => item.label = "Disconnect".into(),
+            _ => {}
+        }
+        item
+    };
+    let mut kept: Vec<Row> = Vec::new();
+    for row in rows {
+        match row {
+            Row::Item(item) if works(&item) => kept.push(Row::Item(reword(item))),
+            Row::Icons(items) => kept.push(Row::Icons(
+                items.into_iter().filter(works).map(reword).collect(),
+            )),
+            Row::Item(_) => {}
+            // Separators whose section went away go with it.
+            Row::Separator if matches!(kept.last(), None | Some(Row::Separator)) => {}
+            row => kept.push(row),
+        }
+    }
+    if let Some(Row::Separator) = kept.last() {
+        kept.pop();
+    }
+    kept
+}
+
 /// The menu for a folder pinned in the sidebar's Favorites.
 pub fn favorite_menu(heading: String) -> Vec<Row> {
     vec![
@@ -949,6 +991,42 @@ mod tests {
         let rows = background_menu(BackgroundFacts { can_paste: true }, ALL);
         assert!(commands(&rows).contains(&Command::Paste));
         assert!(commands(&rows).contains(&Command::Properties));
+    }
+
+    #[test]
+    fn a_servers_menu_drops_what_needs_a_local_file() {
+        for (is_dir, icon_strip) in [(false, false), (true, false), (false, true), (true, true)] {
+            let facts = EntryFacts {
+                heading: "a".into(),
+                count: 1,
+                is_dir,
+                from_search: false,
+                favorite: false,
+            };
+            let caps = Capabilities { icon_strip, ..ALL };
+            let rows = on_server(entry_menu(&facts, caps));
+            let left = commands(&rows);
+            for gone in [
+                Command::CompressToZip,
+                Command::Share,
+                Command::OpenInTerminal,
+            ] {
+                assert!(!left.contains(&gone), "{gone:?}");
+            }
+            for kept in [
+                Command::Copy,
+                Command::Rename,
+                Command::Delete,
+                Command::Open,
+            ] {
+                assert!(left.contains(&kept), "{kept:?}");
+            }
+            assert_ne!(rows.last(), Some(&Row::Separator));
+            assert!(
+                rows.windows(2)
+                    .all(|pair| pair != [Row::Separator, Row::Separator])
+            );
+        }
     }
 
     #[test]

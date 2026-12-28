@@ -423,6 +423,14 @@ starts. A restart, watcher overflow, or explicit reconcile request rebuilds the
 configured roots. Complete corrupt WAL frames are quarantined and trigger
 reconciliation; only a torn trailing frame is trimmed in place.
 
+On macOS an overflow within 30 minutes of a full walk is repaired without one
+(FIL-88, `daemon/sweep.rs`). FSEvents loses events in any large burst and names
+only the root, so every burst used to cost a walk of everything. The daemon now
+stats the folders it knows and lists only those whose modification time moved.
+Folder times don't show a file rewritten in place, so such a change made during
+the loss stays unseen until the full walk that still follows, at most 30 minutes
+later. Windows and Linux are unchanged.
+
 Compaction writes to temporary segment paths, fsyncs completed files and their
 directory, then atomically replaces the manifest. A crash before manifest swap
 leaves unreachable temporary files; a crash after swap leaves a complete active
@@ -769,7 +777,8 @@ peak**, not just the owner. Spooling adds temporary disk use and build latency;
 the validation report records both costs. The segment format remains `FXSEG002`.
 
 Portable `notify` adapters replace the v1-coupled native adapters. They never
-claim journal-exact recovery: startup and overflow reconcile configured roots.
+claim journal-exact recovery: startup and overflow reconcile configured roots
+(on macOS, usually only the folders that changed: §12).
 Watch coverage and unreadable subtrees are surfaced explicitly. Full native
 journal replay, elevated machine-wide endpoints, battery scheduling, and an I/O
 rate limiter are deferred. The per-user daemon uses authenticated loopback IPC;

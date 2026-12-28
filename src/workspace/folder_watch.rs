@@ -94,7 +94,10 @@ impl Workspace {
     /// before the first listing). Cheap: only queues the path.
     pub(super) fn sync_folder_watch(&mut self) {
         let target = Some(self.listed_dir.clone())
-            .filter(|dir| !dir.as_os_str().is_empty() && !filex::drives::is_this_pc(dir));
+            .filter(|dir| !dir.as_os_str().is_empty() && !filex::drives::is_this_pc(dir))
+            // Servers don't report changes: F5 and Filex's own operations
+            // refresh those.
+            .filter(|dir| !is_remote(dir));
         if target == self.watched_dir {
             return;
         }
@@ -121,6 +124,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.pending_rename.is_some()
             || self.delete_prompt.is_some()
+            || self.edited_prompt.is_some()
     }
 
     /// The watched folder changed (last seen at `seen`): reload it

@@ -8,10 +8,14 @@
 
 pub mod address;
 
-pub use address::{RemotePath, RemoteUrl, Scheme, Server, is_remote};
+pub use address::{RemotePath, RemoteUrl, Scheme, Server, is_remote, same_machine};
 
-#[cfg(all(test, feature = "remote"))]
-mod fake;
+#[cfg(feature = "remote")]
+pub mod copies;
+/// Also in debug builds, for the workspace's flow tests.
+#[cfg(all(any(test, debug_assertions), feature = "remote"))]
+#[doc(hidden)]
+pub mod fake;
 #[cfg(feature = "remote")]
 pub mod fs;
 #[cfg(feature = "remote")]

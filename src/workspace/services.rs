@@ -35,6 +35,9 @@ impl Workspace {
     /// rarely; enumerating them hits the disk, so never per-frame). The
     /// blocking enumeration runs on the background executor.
     pub(super) fn spawn_drive_refresh(&self, cx: &mut Context<Self>) {
+        cx.background_executor()
+            .spawn(async { remote::copies::clean() })
+            .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 let drives = cx
