@@ -563,9 +563,13 @@ events! {
         dropped: Tally<&'static str>,
     }
 
-    /// UI resource use, every 15 minutes.
+    /// Resource use, every 15 minutes.
     ResourceSample => "resource_sample" {
+        /// The app's own memory.
         rss_mb: Option<u64>,
+        /// The index daemon's, measured after its last build.
+        daemon_rss_mb: Option<u64>,
+        index_mb: Option<u64>,
         index_roots: usize,
         tabs: usize,
     }
@@ -581,6 +585,9 @@ events! {
         skipped: u64,
         /// The daemon reports an error (its text is never sent).
         error: bool,
+        /// How long the last build took, and the index's size on disk.
+        build_ms: Option<u64>,
+        index_mb: Option<u64>,
     }
 
     /// The connection to the index daemon was lost.

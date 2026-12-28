@@ -29,6 +29,8 @@ pub enum Command {
     Copy,
     Rename,
     Share,
+    /// The OS's own network-sharing settings for a folder (FIL-43).
+    ShareOnNetwork,
     Delete,
     Open,
     OpenInNewTab,
@@ -75,6 +77,7 @@ impl Command {
             Self::Copy => "copy",
             Self::Rename => "rename",
             Self::Share => "share",
+            Self::ShareOnNetwork => "share_network",
             Self::Delete => "delete",
             Self::Open => "open",
             Self::OpenInNewTab => "open_in_new_tab",
@@ -198,6 +201,9 @@ pub enum Row {
 pub struct Capabilities {
     /// A system share sheet (Windows 10+, macOS).
     pub share: bool,
+    /// The OS has a place to share a folder on the network. Linux desktops
+    /// have no common one.
+    pub share_network: bool,
     /// A terminal can be launched in a folder.
     pub terminal: bool,
     /// Cut/Copy/Rename/Delete as Explorer's icon strip. A Mac menu names
@@ -209,7 +215,8 @@ impl Capabilities {
     /// The running platform's capabilities.
     pub fn current() -> Self {
         Self {
-            share: cfg!(windows),
+            share: cfg!(any(windows, target_os = "macos")),
+            share_network: cfg!(any(windows, target_os = "macos")),
             terminal: true,
             icon_strip: !cfg!(target_os = "macos"),
         }
@@ -332,6 +339,7 @@ pub fn entry_menu(facts: &EntryFacts, caps: Capabilities) -> Vec<Row> {
         rows.push(Row::Item(
             Item::new(Command::FolderIcon, "Change Icon…").icon("icons/palette.svg"),
         ));
+        rows.extend(share_on_network(caps));
     }
     if single && facts.is_dir && caps.terminal && !facts.from_search {
         rows.push(Row::Item(
@@ -345,6 +353,13 @@ pub fn entry_menu(facts: &EntryFacts, caps: Capabilities) -> Vec<Row> {
             .shortcut("properties"),
     ));
     rows
+}
+
+/// A folder's network-sharing row, where the OS has such settings.
+fn share_on_network(caps: Capabilities) -> Option<Row> {
+    caps.share_network.then(|| {
+        Row::Item(Item::new(Command::ShareOnNetwork, "Share on Network…").icon("icons/server.svg"))
+    })
 }
 
 /// The entry menu with every command named (macOS): grouped as Finder
@@ -424,6 +439,7 @@ fn named_menu(
         rows.push(Row::Item(
             Item::new(Command::FolderIcon, "Change Icon…").icon("icons/palette.svg"),
         ));
+        rows.extend(share_on_network(caps));
     }
     rows.push(Row::Item(
         Item::new(Command::Properties, PROPERTIES_LABEL)
@@ -739,6 +755,7 @@ mod tests {
 
     const ALL: Capabilities = Capabilities {
         share: true,
+        share_network: true,
         terminal: true,
         icon_strip: true,
     };
@@ -853,6 +870,7 @@ mod tests {
         assert!(cmds.contains(&Command::AddToFavorites));
         assert!(cmds.contains(&Command::OpenInTerminal));
         assert!(!cmds.contains(&Command::Share));
+        assert!(cmds.contains(&Command::ShareOnNetwork));
         assert!(!cmds.contains(&Command::OpenSubmenu));
 
         let pinned = EntryFacts {
@@ -897,11 +915,20 @@ mod tests {
     fn unsupported_capabilities_are_left_out() {
         let none = Capabilities {
             share: false,
+            share_network: false,
             terminal: false,
             icon_strip: true,
         };
         let cmds = commands(&entry_menu(&file(1), none));
         assert!(!cmds.contains(&Command::Share));
+        let folder = EntryFacts {
+            is_dir: true,
+            ..file(1)
+        };
+        for icon_strip in [true, false] {
+            let caps = Capabilities { icon_strip, ..none };
+            assert!(!commands(&entry_menu(&folder, caps)).contains(&Command::ShareOnNetwork));
+        }
         let cmds = commands(&background_menu(BackgroundFacts { can_paste: false }, none));
         assert!(!cmds.contains(&Command::OpenInTerminal));
     }

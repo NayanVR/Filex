@@ -13,7 +13,8 @@ disconnect one from inside Filex. All three platforms, one model.
 Non-goals for Phase 1: browsing the LAN for servers (SMB browsing/mDNS
 discovery), indexing network shares by default, a built-in SMB/NFS client
 (Filex always goes through the OS's own mount), FTP/SFTP/cloud drives as
-their own protocol stacks, and "Share with ›" access management (FIL-43).
+their own protocol stacks, and setting share permissions itself (FIL-43 opens
+the OS's own sharing settings).
 
 ## Ground rules
 

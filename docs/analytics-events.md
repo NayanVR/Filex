@@ -71,11 +71,13 @@ Every 30 minutes of a running session. Built by the pipeline.
 
 ## `resource_sample`
 
-UI resource use, every 15 minutes.
+Resource use, every 15 minutes.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `rss_mb` | int? |  |
+| `rss_mb` | int? | The app's own memory. |
+| `daemon_rss_mb` | int? | The index daemon's, measured after its last build. |
+| `index_mb` | int? |  |
 | `index_roots` | int |  |
 | `tabs` | int |  |
 
@@ -92,6 +94,8 @@ The index daemon's state, on its first answer and after each build.
 | `files_bucket` | 0 \| 1 \| 2-5 \| 6-20 \| 21-100 \| 101-1k \| 1k-10k \| 10k-100k \| 100k+ |  |
 | `skipped` | int | Entries the walk couldn't read (usually permissions). |
 | `error` | bool | The daemon reports an error (its text is never sent). |
+| `build_ms` | int? | How long the last build took, and the index's size on disk. |
+| `index_mb` | int? |  |
 
 ## `index_unavailable`
 

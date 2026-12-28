@@ -5,8 +5,7 @@ use super::*;
 use std::time::Duration;
 
 impl Workspace {
-    /// Sample UI resident memory on a slow timer (`resource_sample`). The UI
-    /// owns zero catalog bytes, and daemon resources are separate. Only
+    /// Sample resident memory on a slow timer (`resource_sample`). Only
     /// spawned when analytics is on. The RSS query is a cheap OS call.
     pub(super) fn spawn_resource_sampling(&self, cx: &mut Context<Self>) {
         if !fa::is_enabled() {
@@ -17,16 +16,16 @@ impl Workspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(15 * 60))
                     .await;
-                let Ok((roots, tabs)) =
-                    this.update(cx, |this, _| (this.roots.len(), this.tabs.len()))
-                else {
-                    break;
-                };
-                fa::track(ev::ResourceSample {
-                    rss_mb: fa::process_rss_bytes().map(|b| b / (1024 * 1024)),
-                    index_roots: roots,
-                    tabs,
+                let sampled = this.update(cx, |this, _| {
+                    analytics::resource_sample(
+                        &this.daemon_status,
+                        this.roots.len(),
+                        this.tabs.len(),
+                    );
                 });
+                if sampled.is_err() {
+                    break;
+                }
             }
         })
         .detach();

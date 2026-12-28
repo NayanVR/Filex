@@ -68,6 +68,11 @@ impl Cache {
         true
     }
 
+    /// No decode is running.
+    pub fn is_idle(&self) -> bool {
+        self.in_flight == 0
+    }
+
     pub fn finish(&mut self, path: &Path, decoded: Result<Arc<RenderImage>>) {
         let Some(state @ ThumbnailState::Loading) = self.entries.get_mut(path) else {
             return; // unknown or already completed request
@@ -171,6 +176,7 @@ mod tests {
         assert!(cache.start(Path::new("a")));
         assert!(!cache.start(Path::new("a")));
         assert!(cache.start(Path::new("b")));
+        assert!(!cache.is_idle());
         for i in 0..10_000 {
             assert!(!cache.start(Path::new(&i.to_string())));
         }
@@ -196,7 +202,7 @@ mod tests {
         cache.finish(slow, failed());
         cache.finish(slow, failed());
         cache.finish(Path::new("unknown"), failed());
-        assert_eq!(cache.in_flight, 0);
+        assert!(cache.is_idle());
     }
 
     #[test]

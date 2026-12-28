@@ -246,8 +246,7 @@ fn open(
             roots: Vec::new(),
             building: !roots.is_empty(),
             error: None,
-            skipped: 0,
-            progress: None,
+            ..Default::default()
         }),
         stop: Arc::new(AtomicBool::new(false)),
         restart: AtomicBool::new(false),
@@ -510,11 +509,16 @@ impl Writer {
                 (self.apply_batch(batch), None)
             }
             Command::Built(result) => {
+                let published = matches!(result, Ok(Outcome::Built(_)));
+                let build_time = self.build_started.elapsed();
                 let (deltas, replacement) = self.finish_build(result);
                 let flow = self.commit(deltas, replacement);
                 // The builder is idle and the old generation just went: hand
                 // back what both used, or the allocator keeps it (FIL-85).
                 crate::catalog::storage::release_unused_memory();
+                if published {
+                    self.note_cost(build_time);
+                }
                 return flow;
             }
         };
@@ -821,6 +825,17 @@ impl Writer {
             self.unavailable.retain(|&id, _| !build_scope.walks(id));
             self.unavailable.extend(unavailable);
         }
+    }
+
+    /// Records what the build just published cost, for `Status`.
+    fn note_cost(&self, build_time: std::time::Duration) {
+        let size = |path: &PathBuf| std::fs::metadata(path).map_or(0, |m| m.len());
+        let index_bytes = self.files.iter().map(size).sum();
+        let memory = memory_stats::memory_stats().map_or(0, |m| m.physical_mem as u64);
+        let mut status = self.owner.status.write().unwrap();
+        status.index_bytes = index_bytes;
+        status.build_ms = build_time.as_millis() as u64;
+        status.memory_bytes = memory;
     }
 
     /// Retries a failed build as a full reconcile after a growing delay.
@@ -1352,6 +1367,11 @@ mod tests {
 
         handle.commands.send(Command::Reconcile).unwrap();
         wait_for("full reconcile", || has(&b.join("b1")) && !building());
+        // What the build cost reaches the status, for `resource_sample`.
+        wait_for("build cost", || {
+            let status = shared.status.read().unwrap();
+            status.index_bytes > 0 && status.memory_bytes > 0
+        });
 
         // More new entries than one batch lists: reconcile A, not B.
         std::fs::create_dir(a.join("big")).unwrap();

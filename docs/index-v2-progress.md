@@ -323,7 +323,8 @@ permission restoration, sustained compaction latency, cold-device queries and
 low-memory/large-corpus runs remain release checks. Linux-only versions of the startup/idle RSS,
 sustained compaction, cold-cache query and low-memory/large-corpus checks ran
 on 2026-12-13 (docs/index-compact.md, "Linux qualification runs"); the macOS
-live-volume runs are still owed. Native journal replay
+live-volume runs on 2026-12-28 (same file, "macOS live-volume runs"), except
+startup after a real reboot. Native journal replay
 and battery/I/O scheduling are explicitly deferred by the revised design. Indexed
 file counts cover the base and its deltas; pending overlay changes join them at
 the next flush.

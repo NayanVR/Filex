@@ -712,6 +712,9 @@ struct Workspace {
     results_scrollbar: ui::scrollbar::ScrollbarState,
     magic_scrollbar: ui::scrollbar::ScrollbarState,
     thumbnails: thumbnails::Cache,
+    /// Hands decode buffers back to the OS once thumbnails settle; replaced
+    /// (so cancelled) by each decode that finishes.
+    thumbnail_purge: gpui::Task<()>,
     /// Lazily-fetched metadata for the details panel's current item.
     preview_meta: Option<PreviewMeta>,
     /// Lazily attached native full-file viewer (separate from details/thumbnails).
@@ -815,6 +818,8 @@ mod render_menus;
 mod roots;
 mod search;
 mod services;
+#[cfg(target_os = "macos")]
+mod share_macos;
 #[cfg(target_os = "windows")]
 mod shell_windows;
 mod shortcuts;
@@ -1043,6 +1048,7 @@ impl Workspace {
             results_scrollbar: ui::scrollbar::ScrollbarState::new(),
             magic_scrollbar: ui::scrollbar::ScrollbarState::new(),
             thumbnails: thumbnails::Cache::default(),
+            thumbnail_purge: gpui::Task::ready(()),
             preview_meta: None,
             quick_look: None,
             preview_tags: Vec::new(),

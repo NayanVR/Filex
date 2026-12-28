@@ -389,11 +389,29 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.thumbnails.finish(&path, decoded);
+                if this.thumbnails.is_idle() {
+                    this.purge_after_thumbnails(cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Return freed decode buffers to the OS once no decode has run for a
+    /// moment. A photo's full-size pixels are 10–100 MB, and the allocator
+    /// keeps such blocks: a photo folder left the app at 367 MB, 30 of it live.
+    fn purge_after_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.thumbnail_purge = cx.background_spawn({
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(500));
+            async move {
+                timer.await;
+                filex::catalog::storage::release_unused_memory();
+            }
+        });
     }
 
     /// Length of whichever list selection currently applies to.

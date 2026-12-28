@@ -65,7 +65,7 @@ hotkey = [
 # invariant: event properties are typed (numbers, bools, static labels),
 # error text is scrubbed, nothing sends without consent + a CI-provided key.
 # See docs/design-telemetry.md.
-analytics = ["dep:ureq", "dep:memory-stats"]
+analytics = ["dep:ureq"]
 
 [[bin]]
 name = "filex"
@@ -120,7 +120,7 @@ resvg = { version = "0.45.1", default-features = false, optional = true }
 ureq = { version = "2.10", optional = true }
 # Cross-platform resident-set-size query for the memory measurement
 # (analytics feature only); tiny, no transitive deps beyond the OS.
-memory-stats = { version = "1.2", optional = true }
+memory-stats = "1.2"
 memchr = "2.8.3"
 # Binary property-list codec for the macOS Finder tag xattr
 # (`_kMDItemUserTags`). Kept portable (not macOS-gated) so the encode/
@@ -203,7 +203,7 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native Quick Look viewer; never linked into the index daemon.
 objc2 = { version = "0.6.4", optional = true }
-objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSSharingService", "NSWorkspace"] }
 objc2-quick-look-ui = { version = "0.3.2", optional = true, default-features = false, features = ["std", "objc2-app-kit", "QLPreviewPanel", "QLPreviewItem"] }
 raw-window-handle = { version = "0.6", optional = true }
 # Delete-to-trash: NSFileManager reports where the item landed, which

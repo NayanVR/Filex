@@ -329,6 +329,74 @@ its compression ratio must not be generalized to every live filesystem. The
 benchmarks use warm filesystem caches and do not represent cold-device latency
 or the full UI/watchers workload.
 
+## macOS live-volume runs, December 28, 2026 (FIL-7)
+
+`scripts/qualify_macos.py` on a real home folder: Apple Silicon, 8 cores,
+16 GB, macOS 26.6, 92% full disk, everyday apps open, 107 days since boot.
+Release daemon on the real roots with a private HOME, so the installed Filex
+and its index stayed out of it (it was watching the same folders). One run
+each. Memory is phys_footprint, as Activity Monitor shows it.
+
+| Measurement | Result |
+|---|---:|
+| Files indexed / unreadable | 669,949 / 3 |
+| Empty index to searchable | 11.9 s |
+| Index on disk | 14.4 MiB |
+| Peak while indexing: daemon / worker / both | 55 / 167 / 197 MiB |
+| Idle, 60 s: footprint / CPU | 57 MiB / 0.26% |
+| SIGTERM to exit | 0.13 s |
+| Restart, index not cached: first answer | 0.34 s |
+| 37 queries, index evicted before each: p50 / p95 / max | 12.0 / 39.2 / 41.3 ms |
+| Same queries, warm: p50 / p95 / max | 1.1 / 2.5 / 2.7 ms |
+| Churn, 3 min: query p50 / p95 / max | 4.7 / 8.8 / 11.8 ms |
+| Churn: daemon peak / with worker / CPU | 57 / 59 MiB / 22.5% |
+
+"Evicted" is `msync(MS_INVALIDATE)` on the index files, checked with
+`mincore` (0% resident). The kernel's directory cache stayed warm, so the
+11.9 s is **not** an after-reboot number. For that, run
+`python3 scripts/qualify_macos.py startup` straight after a restart.
+
+**Churn's CPU is whole-home walks (FIL-88).** Creating or deleting a 5,000-file
+folder made FSEvents report dropped events at or above the root, and
+that walks every root: about 9 s, at most once a minute, for as long as the
+churn lasts. The installed 0.6.2 daemon did the same beside it. The walks that
+found few changes published a delta.
+
+### Where a build's memory goes
+
+Live heap by phase, rebuilding the 669,951-entry base above (temporary
+instrumentation, 0.5 ms sampling; the process peaked at 180 MiB footprint):
+
+| Phase | Peak live heap |
+|---|---:|
+| Read every record: raw columns, names, name hash table | **99.6 MiB** |
+| Filters and sort orders | 96.9 MiB |
+| Fold names | 86.3 MiB |
+| Typo index | 86.7 MiB |
+| Everything later | ≤ 76 MiB |
+
+The bottleneck is holding every file's record uncompressed at once: 68 bytes
+of columns per file (~43 MiB here) plus the names and a 28 MiB hash table
+that removes duplicates. It grows with the file count whatever the later
+phases do, so 10M files needs a build that never holds them all (FIL-84).
+
+### App memory while browsing
+
+A release build opened six folders, three photo folders and a 20,000-file
+folder, then the daemon answered 300 searches. Driven from the command line, so no
+scrolling or typing in the window.
+
+| | Before | After |
+|---|---:|---:|
+| App, indexed and idle | 81 MiB | 80 MiB |
+| App, peak in photo folders | 345 MiB | 338 MiB |
+| App, after everything | **367 MiB** | **107 MiB** |
+| Daemon, throughout | ≤ 55 MiB | ≤ 40 MiB |
+
+Only about 30 MiB of the 367 was live. The rest was freed photo decode buffers
+the allocator kept; the app now returns them once thumbnails settle
+(`purge_after_thumbnails`).
+
 ## Linux qualification runs, December 13, 2026 (FIL-7)
 
 These are the FIL-7 release checks run on **Linux only**: an x86-64 cloud VM
