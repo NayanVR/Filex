@@ -140,6 +140,9 @@ One search, first keystroke to open, clear or apply. The query text is never sen
 | `edits` | int |  |
 | `max_query_len` | int |  |
 | `final_query_len` | int |  |
+| `words` | int | Words of name text, filters aside. For a cleared search, this  and `wanted` describe its longest query, not the last letter  before it emptied. |
+| `wanted` | [folder \| document \| text \| pdf \| spreadsheet \| presentation \| image \| video \| audio \| archive \| code \| font \| app \| other] | Kinds of file asked for, by filter or by a typed extension. |
+| `opened` | folder \| document \| text \| pdf \| spreadsheet \| presentation \| image \| video \| audio \| archive \| code \| font \| app \| other? | The kind of the opened or revealed result. |
 | `responses` | int |  |
 | `first_response_ms` | int? |  |
 | `mean_response_ms` | int? |  |

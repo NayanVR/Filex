@@ -627,7 +627,8 @@ impl Workspace {
         let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return;
         };
-        self.end_search_session(ev::SearchOutcome::Revealed, None);
+        let rank = self.results.iter().position(|row| row.target == path);
+        self.end_search_session(ev::SearchOutcome::Revealed, rank);
         self.clear_search(cx);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         self.navigate_selecting(parent, name, NavVia::Reveal, cx);

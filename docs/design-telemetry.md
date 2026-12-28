@@ -278,3 +278,8 @@ Debug builds tag events `environment: debug`.
   `magic_mode_toggled`, `search_scope_changed`, `tag_saved`,
   `index_unavailable`), and the settings snapshot moved from
   `app_launched` to its own `settings_snapshot` event.
+- **2026-12-28:** sending file names and search text was considered and
+  dropped: they hold people's names, clients and medical or legal topics, and
+  no filter removes those reliably. `search_session` carries derived fields
+  instead: `words`, `wanted` (kinds of file asked for) and `opened` (the kind
+  of the result).

@@ -517,6 +517,10 @@ impl Workspace {
             }
         };
 
+        if let Some(session) = &mut self.search_session {
+            session.asked(&text, &all_filters);
+        }
+
         // Resolve tag membership before daemon ranking and truncation.
         let mut tags_required = Vec::new();
         let mut index_filters = Vec::new();
