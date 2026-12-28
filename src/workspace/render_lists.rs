@@ -477,7 +477,9 @@ impl Workspace {
                         .justify_between()
                         // The plan's count lives here, beside what applying
                         // it means, not again in the status bar below.
-                        .child(ui::magic_card::subtitle(
+                        // Wraps when space is short (the welcome tour), so the
+                        // buttons always keep theirs.
+                        .child(div().flex_1().min_w_0().child(ui::magic_card::subtitle(
                             &theme,
                             if count == 0 {
                                 "Check files to continue".to_owned()
@@ -497,10 +499,11 @@ impl Workspace {
                                 };
                                 format!("{} · {what}", state.status())
                             },
-                        ))
+                        )))
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .gap_2()
                                 .child(cancel("magic-cancel", cx))
@@ -547,6 +550,7 @@ impl Workspace {
                                             )
                                         }
                                     }
+                                    .debug_selector(|| "magic-confirm".into())
                                     .on_click(cx.listener(
                                         |this, _: &ClickEvent, window, cx| {
                                             this.confirm_magic(cx);
@@ -617,6 +621,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(theme.text_dim)
                                     .child("↩ uses the highlighted folder · you review the plan before anything moves"),

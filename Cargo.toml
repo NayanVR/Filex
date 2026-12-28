@@ -274,6 +274,12 @@ windows = { version = "0.62", features = [
   "Storage_Streams",
 ] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Offscreen rendering and text for `flow_tests::pictures`. macOS only,
+# so the headless CI jobs don't build a UI platform. Bump with `gpui`.
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit", "test-support"] }
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows-core = "0.62"
 windows = { version = "0.62", features = [

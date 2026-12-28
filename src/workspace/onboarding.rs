@@ -992,6 +992,15 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Jump straight to the Magic step's live half.
+    #[cfg(test)]
+    pub(super) fn show_live_magic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(onboarding) = &mut self.onboarding {
+            onboarding.step = Step::Magic;
+        }
+        self.go_live_magic(window, cx);
+    }
+
     fn render_magic_step(&self, theme: &Theme, t: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let live = self.onboarding.as_ref().is_some_and(|o| o.magic_live);
         if live {
@@ -1014,10 +1023,13 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .h(px(300.))
+                        // The pane expects a title above it; here it has none.
+                        .pt_3()
                         .rounded_lg()
                         .border_1()
                         .border_color(theme.border)
                         .overflow_hidden()
+                        .debug_selector(|| "onboarding-plan".into())
                         .child(self.render_magic_pane(cx)),
                 )
                 .into_any_element();

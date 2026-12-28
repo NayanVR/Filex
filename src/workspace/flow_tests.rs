@@ -279,6 +279,218 @@ fn tab_cycles_through_a_dialogs_fields_and_buttons(cx: &mut TestAppContext) {
     );
 }
 
+/// Every Settings page has something on it, and the nav offers only pages
+/// that do.
+#[gpui::test]
+fn every_settings_page_renders(cx: &mut TestAppContext) {
+    use preferences::SettingsSection;
+    let (_dir, home) = home(&["docs/"]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| ws.toggle_settings(window, cx));
+    });
+    for section in SettingsSection::ALL {
+        workspace.update(cx, |ws, cx| {
+            ws.settings_section = section;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let support = filex::shell_integration::support();
+    assert_eq!(
+        SettingsSection::Integration.available(),
+        support.default_explorer || support.dialogs || support.win_e
+    );
+}
+
+/// A ready plan: `files` screenshots to trash, one more left out as app data.
+/// Made-up paths: a temp folder's own name starts with a dot, which would
+/// leave every file out.
+fn delete_plan(files: usize) -> MagicState {
+    let dir = Path::new("/Users/sam/Desktop");
+    let query = "delete screenshots older than 30 days";
+    let mut paths: Vec<PathBuf> = (0..files)
+        .map(|ix| dir.join(format!("Screenshot 2025-10-11 at {ix}.17 PM.png")))
+        .collect();
+    paths.push(dir.join(".cache/Screenshot.png"));
+    let command = filex::magic::parse(query, 1_785_067_200).expect("fixture should parse");
+    let mut state = MagicState::new(query, command);
+    state.install_plan(Ok(filex::magic::Plan {
+        verb: filex::magic::Verb::Delete,
+        skipped: 0,
+        ops: paths
+            .into_iter()
+            .map(|path| FileOp::Delete { path })
+            .collect(),
+        creates: Vec::new(),
+        conflicts: 0,
+        targets: Vec::new(),
+        archive: None,
+    }));
+    state.loading = false;
+    state
+}
+
+/// The tour's plan is narrow: the footer's sentence must give way, not push
+/// the button that applies the plan out of the card.
+#[gpui::test]
+fn the_tour_keeps_the_apply_button_inside_its_card(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["docs/"]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.start_onboarding(cx);
+            ws.show_live_magic(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| {
+        ws.magic = Some(delete_plan(83));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let card = cx.debug_bounds("onboarding-plan").expect("the plan shows");
+    let button = cx.debug_bounds("magic-confirm").expect("the button shows");
+    assert!(
+        button.right() <= card.right() && button.left() >= card.left(),
+        "button {button:?} leaves card {card:?}"
+    );
+}
+
+/// Pictures of real screens, drawn offscreen: no window opens. Not checks but
+/// a way to look at the UI without running the app:
+/// `FILEX_SHOTS=/tmp/shots cargo test --bin filex pictures:: -- --ignored`
+#[cfg(target_os = "macos")]
+mod pictures {
+    use super::*;
+    use filex::settings::{AccentColor, ThemeMode};
+    use gpui::{HeadlessAppContext, WindowHandle};
+    use preferences::SettingsSection;
+
+    struct Studio {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Workspace>,
+        shots: Vec<(String, image::RgbaImage)>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Studio {
+        fn open() -> Self {
+            let (dir, home) = home(&["docs/", "photos/", "notes.txt", "plan.md"]);
+            let state = home.parent().unwrap().to_path_buf();
+            let env = environment::Environment {
+                home,
+                settings_file: Some(state.join("settings.json")),
+                recents_file: Some(state.join("recents.json")),
+                tags_file: state.join("tags.json"),
+                services: false,
+            };
+            filex::settings::Settings::default()
+                .save(env.settings_file.as_ref().unwrap())
+                .unwrap();
+            let mut cx = HeadlessAppContext::with_platform(
+                // `current_platform` only works on the main thread, which
+                // tests don't get.
+                std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+                std::sync::Arc::new(ui::assets::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                ui::fonts::register(cx);
+                cx.set_global(Theme::dark());
+            });
+            let window = cx
+                .open_window(size(px(1120.), px(760.)), |_, cx| {
+                    cx.new(|cx| Workspace::with_environment(env, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                shots: Vec::new(),
+                _dir: dir,
+            }
+        }
+
+        /// Change the workspace, then draw it with the change settled.
+        fn show(
+            &mut self,
+            change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        ) {
+            self.window
+                .update(&mut self.cx, |ws, window, cx| {
+                    change(ws, window, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            self.cx
+                .update_window(self.window.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx)
+                })
+                .unwrap();
+        }
+
+        fn shoot(&mut self, name: String) {
+            let shot = self.cx.capture_screenshot(self.window.into()).unwrap();
+            self.shots.push((name, shot));
+        }
+    }
+
+    impl Drop for Studio {
+        /// Encoding is nearly all of the run in a debug build, so share it out.
+        fn drop(&mut self) {
+            let out = PathBuf::from(std::env::var("FILEX_SHOTS").expect("set FILEX_SHOTS"));
+            std::fs::create_dir_all(&out).unwrap();
+            std::thread::scope(|scope| {
+                for (name, shot) in &self.shots {
+                    let out = &out;
+                    scope.spawn(move || shot.save(out.join(name)).unwrap());
+                }
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn settings() {
+        let mut studio = Studio::open();
+        studio.show(|ws, window, cx| ws.toggle_settings(window, cx));
+        // The dialog fades in once, on its first frames.
+        studio
+            .cx
+            .advance_clock(std::time::Duration::from_millis(500));
+        for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Oled] {
+            for section in SettingsSection::ALL.into_iter().filter(|s| s.available()) {
+                studio.show(|ws, _, cx| {
+                    cx.set_global(Theme::resolve(
+                        mode,
+                        WindowAppearance::Dark,
+                        AccentColor::Default,
+                    ));
+                    ws.settings_section = section;
+                });
+                studio.shoot(format!("{mode:?}-{}.png", section.label()).to_lowercase());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn tour() {
+        let mut studio = Studio::open();
+        studio.show(|ws, window, cx| {
+            ws.start_onboarding(cx);
+            ws.show_live_magic(window, cx);
+        });
+        // The tour's scenes run on the real clock.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        studio.show(|ws, _, _| ws.magic = Some(delete_plan(83)));
+        studio.shoot("tour-magic.png".into());
+    }
+}
+
 /// A server in memory, signed in to and on screen.
 #[cfg(debug_assertions)]
 mod server {
