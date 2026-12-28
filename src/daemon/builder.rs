@@ -124,6 +124,10 @@ impl Scope {
         self.part(root).is_some()
     }
 
+    pub(super) fn walks_whole(&self, root: u32) -> bool {
+        self.part(root) == Some(&Subtrees::Whole)
+    }
+
     /// The part of `root` this scope walks.
     fn part(&self, root: u32) -> Option<&Subtrees> {
         match self {

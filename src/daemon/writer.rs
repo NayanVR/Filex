@@ -6,6 +6,7 @@ use super::{
     ipc::{RootStatus, Status},
     recovery,
     source::IndexSource,
+    sweep::{Found, sweep},
     view::{Overlay, View},
 };
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
@@ -70,6 +71,15 @@ const BUILDER_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// would otherwise chain them back to back. Changes keep reaching the
 /// overlay meanwhile.
 const MIN_OVERFLOW_GAP: Duration = Duration::from_secs(60);
+/// An overflow that names a whole root this soon after every root was
+/// walked is repaired by [`super::sweep`] instead, and the walk follows once
+/// this has passed: it catches what a sweep can't see.
+const FULL_WALK_GAP: Duration = Duration::from_secs(30 * 60);
+/// The least time between sweeps, or ten times the last one if longer.
+const MIN_SWEEP_GAP: Duration = Duration::from_secs(5);
+/// Sweeps trust directory modification times ([`super::sweep`]); not relied
+/// on for Windows filesystems, which can defer them.
+const SWEEPS: bool = cfg!(unix);
 
 pub enum Command {
     Paths { paths: Vec<PathBuf>, remove: bool },
@@ -167,6 +177,12 @@ fn overflow_due(now: Instant, last: Option<(Instant, Duration)>) -> bool {
     last.is_none_or(|(ended, took)| {
         now.saturating_duration_since(ended) >= MIN_OVERFLOW_GAP.max(took.saturating_mul(2))
     })
+}
+
+/// Now, in the whole Unix seconds records keep.
+fn unix_now() -> i64 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 pub struct Handle {
@@ -285,6 +301,9 @@ fn open(
         reconcile: None,
         overflowed: None,
         last_reconcile: None,
+        full_walk: None,
+        walk_owed: false,
+        sweep: Sweeps::default(),
         awaiting_watch: true,
         last_build: now,
         last_change: now,
@@ -330,6 +349,11 @@ struct Writer {
     overflowed: Option<Scope>,
     /// When the last reconcile build ended, and how long it took.
     last_reconcile: Option<(Instant, Duration)>,
+    /// When every root was last walked whole, and whether a sweep has stood
+    /// in for that since.
+    full_walk: Option<Instant>,
+    walk_owed: bool,
+    sweep: Sweeps,
     awaiting_watch: bool,
     last_build: Instant,
     last_change: Instant,
@@ -342,10 +366,33 @@ struct Writer {
     unavailable: BTreeMap<u32, String>,
 }
 
+/// The overflow repairs that skip the walk ([`super::sweep`]).
+#[derive(Default)]
+struct Sweeps {
+    /// Roots an overflow left stale, not yet swept.
+    due: BTreeSet<u32>,
+    /// The running sweep, its roots and when it started. It sends `None`
+    /// when a walk has to do the job.
+    running: Option<(Receiver<Option<Found>>, BTreeSet<u32>, Instant)>,
+    /// When the last sweep ended, and how long it took.
+    last: Option<(Instant, Duration)>,
+    /// When the directories were last read, in Unix seconds.
+    since: i64,
+}
+
+impl Sweeps {
+    fn gap_passed(&self) -> bool {
+        self.last
+            .is_none_or(|(ended, took)| ended.elapsed() >= MIN_SWEEP_GAP.max(took * 10))
+    }
+}
+
 impl Writer {
     fn run(mut self, builder: std::thread::JoinHandle<()>) {
         while !self.owner.stop.load(Ordering::Relaxed) {
-            self.tick();
+            if self.tick().is_break() {
+                break;
+            }
             let command = match self
                 .deferred
                 .pop_front()
@@ -368,8 +415,10 @@ impl Writer {
 
     /// Per-iteration work before the next command: admit overflows, start a
     /// due build, refresh status.
-    fn tick(&mut self) {
+    fn tick(&mut self) -> ControlFlow<()> {
         self.admit_overflow();
+        let flow = self.finish_sweep();
+        self.start_sweep();
         self.maybe_start_build();
         update_status(
             &self.owner,
@@ -381,15 +430,107 @@ impl Writer {
             self.building
                 || self.reconcile.is_some()
                 || self.overflowed.is_some()
+                || !self.sweep.due.is_empty()
+                || self.sweep.running.is_some()
                 || self.awaiting_watch,
         );
+        flow
+    }
+
+    /// Takes the whole roots out of an overflow's `scope` for a sweep to
+    /// repair, unless a full walk is due anyway.
+    fn sweep_instead(&mut self, scope: Scope) -> Scope {
+        if !SWEEPS || (self.full_walk).is_none_or(|walked| walked.elapsed() >= FULL_WALK_GAP) {
+            return scope;
+        }
+        let parts = match scope {
+            Scope::All => (self.roots.iter())
+                .map(|r| (r.id, Subtrees::Whole))
+                .collect(),
+            Scope::Roots(parts) => parts,
+        };
+        let (whole, rest): (BTreeMap<_, _>, _) =
+            (parts.into_iter()).partition(|(_, part)| *part == Subtrees::Whole);
+        self.sweep.due.extend(whole.into_keys());
+        Scope::Roots(rest)
+    }
+
+    /// Sweeps the due roots on a thread of its own. A reconcile, running or
+    /// pending, goes first: it holds events back, and may cover them.
+    fn start_sweep(&mut self) {
+        if self.sweep.due.is_empty()
+            || self.sweep.running.is_some()
+            || self.reconcile.is_some()
+            || (self.building && self.mode == Mode::Reconcile)
+            || !self.sweep.gap_passed()
+        {
+            return;
+        }
+        let roots = std::mem::take(&mut self.sweep.due);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let view = self.owner.view.read().unwrap().clone();
+        let filter = self.owner.filter.read().unwrap().clone();
+        let stop = self.owner.stop.clone();
+        let since = std::mem::replace(&mut self.sweep.since, unix_now());
+        let swept = roots.clone();
+        let started = std::thread::Builder::new()
+            .name("filex-sweep".into())
+            .spawn(move || {
+                let found = sweep(&view, &filter, &swept, since, NEW_TREE_LIMIT, &stop);
+                let _ = tx.send(found);
+            });
+        match started {
+            Ok(_) => self.sweep.running = Some((rx, roots, Instant::now())),
+            Err(_) => self.reconcile_whole(&roots),
+        }
+    }
+
+    /// Takes a finished sweep's changes as an event batch.
+    fn finish_sweep(&mut self) -> ControlFlow<()> {
+        let Some((result, _, _)) = &self.sweep.running else {
+            return ControlFlow::Continue(());
+        };
+        let found = match result.try_recv() {
+            Ok(found) => found,
+            Err(mpsc::TryRecvError::Empty) => return ControlFlow::Continue(()),
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some((_, roots, started)) = self.sweep.running.take() else {
+            return ControlFlow::Continue(());
+        };
+        let took = started.elapsed();
+        self.sweep.last = Some((Instant::now(), took));
+        tracing::info!(
+            secs = took.as_secs_f32(),
+            changed = found.as_ref().map(BTreeMap::len),
+            "swept after an overflow"
+        );
+        let Some(found) = found else {
+            self.reconcile_whole(&roots);
+            return ControlFlow::Continue(());
+        };
+        self.walk_owed = true;
+        let deltas = self.apply_batch(found);
+        self.commit(deltas, None)
+    }
+
+    /// Queues a walk of `roots` as an overflow's, so it keeps its distance
+    /// from the last one.
+    fn reconcile_whole(&mut self, roots: &BTreeSet<u32>) {
+        let parts = roots.iter().map(|&id| (id, Subtrees::Whole)).collect();
+        widen(&mut self.overflowed, Scope::Roots(parts));
     }
 
     /// Moves watcher overflows into the pending reconcile once allowed.
     fn admit_overflow(&mut self) {
         let overflow = self.owner.overflow.lock().unwrap().take();
         if let Some(scope) = overflow {
+            let scope = self.sweep_instead(scope);
             widen(&mut self.overflowed, scope);
+        }
+        if self.walk_owed && (self.full_walk).is_some_and(|w| w.elapsed() >= FULL_WALK_GAP) {
+            self.walk_owed = false;
+            widen(&mut self.reconcile, Scope::All);
         }
         // An overflow rides along with a reconcile already pending,
         // or waits out the gap since the last one.
@@ -481,6 +622,11 @@ impl Writer {
             {
                 self.building = true;
                 self.build_started = std::time::Instant::now();
+                if self.mode == Mode::Reconcile
+                    && self.roots.iter().all(|r| scope.walks_whole(r.id))
+                {
+                    self.sweep.since = unix_now();
+                }
                 self.build_scope = scope;
             } else if self.mode == Mode::Reconcile {
                 self.reconcile = Some(scope);
@@ -646,6 +792,12 @@ impl Writer {
         self.last_build = std::time::Instant::now();
         if self.mode == Mode::Reconcile {
             self.last_reconcile = Some((self.last_build, self.build_started.elapsed()));
+        }
+        let walked_all = self.mode == Mode::Reconcile
+            && (self.roots.iter()).all(|r| self.build_scope.walks_whole(r.id));
+        if walked_all && result.is_ok() {
+            self.full_walk = Some(self.build_started);
+            self.walk_owed = false;
         }
         match result {
             Ok(Outcome::Built(built)) => self.install(*built),
@@ -1396,6 +1548,33 @@ mod tests {
         wait_for("overflow pending in status", building);
         std::thread::sleep(Duration::from_millis(300));
         assert!(building() && !has(&b.join("b2")));
+    }
+
+    /// FIL-88: macOS drops events in a large burst and names only the root.
+    /// Soon after a full walk that is repaired by re-listing the directories
+    /// that changed, not by walking the root again.
+    #[cfg(unix)]
+    #[test]
+    fn an_overflow_soon_after_a_walk_is_swept_not_walked() {
+        let data = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let a = a.path().canonicalize().unwrap();
+        std::fs::create_dir_all(a.join("sub/old")).unwrap();
+        std::fs::write(a.join("sub/old/gone"), b"x").unwrap();
+        let handle = start(data.path(), vec![a.clone()], Arc::new(LocalSource)).unwrap();
+        let shared = &handle.shared;
+        let has = |p: &str| shared.view.read().unwrap().resolve(&a.join(p)).is_some();
+        handle.commands.send(Command::Reconcile).unwrap();
+        wait_for("first walk", || {
+            has("sub/old/gone") && !shared.status.read().unwrap().building
+        });
+        std::fs::remove_dir_all(a.join("sub/old")).unwrap();
+        std::fs::create_dir_all(a.join("sub/new/deep")).unwrap();
+        std::fs::write(a.join("sub/new/deep/file"), b"x").unwrap();
+        // A reconcile this soon would have to wait out MIN_OVERFLOW_GAP.
+        shared.overflowed(std::slice::from_ref(&a));
+        wait_for("swept", || has("sub/new/deep/file") && !has("sub/old"));
+        wait_for("settled", || !shared.status.read().unwrap().building);
     }
 
     /// UI hints for paths outside every root (a big copy to an unindexed

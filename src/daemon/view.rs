@@ -338,6 +338,45 @@ impl View {
             .map(|(root, n)| (root, n.max(0) as u64))
             .collect()
     }
+    /// Every directory the view holds, hidden ones (under a deleted parent)
+    /// included. Reads no names, unlike [`View::records`].
+    pub(super) fn directory_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let newest = self.layers.iter().rev().enumerate();
+        let layered = newest.flat_map(move |(newer, layer)| {
+            (layer.records.iter())
+                .filter(|(_, r)| r.as_ref().is_some_and(Record::is_dir))
+                .map(|(&id, _)| id)
+                .filter(move |id| {
+                    let mut above = self.layers.iter().rev().take(newer);
+                    !above.any(|l| l.records.contains_key(id))
+                })
+        });
+        (self.segments())
+            .flat_map(move |s| {
+                (0..s.len())
+                    .filter(|&slot| s.is_dir(slot))
+                    .map(|slot| s.id(slot))
+                    .filter(move |&id| !self.shadowed(id, s))
+            })
+            .chain(layered)
+    }
+    /// The records directly in the directory `parent`.
+    pub(super) fn children(&self, parent: u64) -> impl Iterator<Item = Record> + '_ {
+        let mut ids: Vec<u64> = (self.segments())
+            .flat_map(|s| s.child_ids(parent))
+            .chain((self.layers.iter()).flat_map(|l| {
+                (l.records.iter())
+                    .filter(move |(_, r)| r.as_ref().is_some_and(|r| r.parent == parent))
+                    .map(|(&id, _)| id)
+            }))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // A level's copy is stale when a newer one moved or deleted it.
+        (ids.into_iter())
+            .filter_map(|id| self.record(id))
+            .filter(move |r| r.parent == parent)
+    }
     pub fn records(&self) -> impl Iterator<Item = Record> + '_ {
         self.records_projected(true, true)
     }

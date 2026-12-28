@@ -10,6 +10,7 @@ mod executable;
 mod progress;
 mod recovery;
 mod source;
+mod sweep;
 mod watch;
 mod writer;
 
