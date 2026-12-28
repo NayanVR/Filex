@@ -166,6 +166,7 @@ impl Workspace {
                 &theme,
                 search_focused || !self.query.is_empty() || self.in_magic_view(),
             )
+            .pr(px(ui::top_bar::MAGIC_TOGGLE_INSET))
             // A command or a place has no "where to search": dimmed, not
             // removed, so the typed text never jumps sideways.
             .child(

@@ -190,6 +190,11 @@ pub fn suggestion_chip(
         .child(label.into())
 }
 
+/// The magic toggle's edge, and the inset that leaves the same gap on its
+/// right as above and below it inside a bordered [`field`].
+const MAGIC_TOGGLE: f32 = 24.;
+pub const MAGIC_TOGGLE_INSET: f32 = (FIELD_HEIGHT - 2. - MAGIC_TOGGLE) / 2.;
+
 /// The magic-mode toggle that lives at the trailing edge of the search
 /// box. `active` lights it in the accent colour and gives it a filled
 /// background so the mode reads at a glance. The whole pill is the click
@@ -207,12 +212,12 @@ pub fn magic_toggle(theme: &Theme, active: bool) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(22.))
+        .size(px(MAGIC_TOGGLE))
         .rounded_md()
         .bg(bg)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(icon::ui_icon("icons/sparkles.svg", tint).size(px(15.)))
+        .child(icon::ui_icon("icons/sparkles.svg", tint).size(px(16.)))
 }
 
 /// The scope dropdown at the search box's left edge: the current scope
