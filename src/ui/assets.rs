@@ -136,6 +136,7 @@ const ICONS: &[(&str, &[u8])] = &[
     symbol!("clock"),
     symbol!("star"),
     symbol!("trash"),
+    symbol!("tray"),
 ];
 
 /// Serves the embedded [`ICONS`]. Registered via

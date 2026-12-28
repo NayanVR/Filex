@@ -478,6 +478,95 @@ mod pictures {
 
     #[test]
     #[ignore = "writes pictures for a person to look at"]
+    fn just_in() {
+        let mut studio = Studio::open();
+        let home = Path::new("/Users/sam");
+        let start = studio._dir.path().canonicalize().unwrap().join("home");
+        for folder in ["Client", "Invoices", "Receipts", "Travel"] {
+            std::fs::create_dir(start.join(folder)).unwrap();
+        }
+        let mut found = arrivals(
+            &[
+                "Downloads/Invoice-2026-12.pdf",
+                "Desktop/Screenshot 14.02.11.png",
+                "Movies/Exports/final-cut-v3.mp4",
+                "Downloads/brand-assets.zip",
+                "Downloads/Setup-4.2.dmg",
+                "Documents/Lease renewal.docx",
+                "Downloads/budget.xlsx",
+            ]
+            .map(|path| home.join(path)),
+        );
+        let ages = [0, 18, 64, 190, 1500, 1700, 4000];
+        let sizes = [
+            184_320,
+            1_240_000,
+            734_003_200,
+            48_200_000,
+            96_400_000,
+            38_100,
+            22_500,
+        ];
+        for ((entry, age), size) in found.iter_mut().zip(ages).zip(sizes) {
+            entry.modified =
+                Some(std::time::SystemTime::now() - std::time::Duration::from_secs(age * 60));
+            entry.size = size;
+        }
+        studio.show(|ws, window, cx| {
+            for folder in ["Invoices", "Client/Brand", "Screenshots"] {
+                ws.pin_favorite(home.join("Documents").join(folder), cx);
+            }
+            ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+            ws.set_arrivals(found, cx);
+            window.focus(&ws.focus_handle, cx);
+            ws.move_selection(1, false, cx);
+        });
+        for (name, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+            studio.show(|_, _, cx| {
+                cx.set_global(Theme::resolve(
+                    theme,
+                    WindowAppearance::Dark,
+                    AccentColor::Default,
+                ));
+            });
+            studio.shoot(format!("just-in-{name}.png"));
+        }
+        studio.show(|_, _, cx| cx.set_global(Theme::dark()));
+        studio.show(|ws, window, cx| ws.activate_selected(window, cx));
+        studio
+            .cx
+            .advance_clock(std::time::Duration::from_millis(500));
+        studio.show(|_, _, _| {});
+        studio.shoot("just-in-menu.png".into());
+        studio.show(|ws, _, cx| {
+            ws.close_menu(cx);
+            let paths = vec![home.join("Downloads/Invoice-2026-12.pdf")];
+            // The temporary home, so no real folder is in the picture.
+            ws.user_dirs.insert("home", start.clone());
+            ws.pick_filing_folder(paths, cx);
+        });
+        studio.show(|_, _, _| {});
+        studio.shoot("just-in-other.png".into());
+        studio.show(|ws, _, cx| ws.picker_cancel(cx));
+        // Filed for real would need the files; show what comes after it.
+        studio.show(|ws, _, cx| {
+            ws.close_menu(cx);
+            let to = home.join("Documents/Invoices/Invoice-2026-12.pdf");
+            let moved = ops::AppliedOp::Moved {
+                from: home.join("Downloads/Invoice-2026-12.pdf"),
+                to,
+            };
+            ws.follow_filing(std::slice::from_ref(&moved), false, cx);
+            ws.journal.record(vec![moved]);
+            ws.refresh_after_op(cx);
+        });
+        studio.shoot("just-in-filed.png".into());
+        studio.show(|ws, _, cx| ws.set_arrivals(Vec::new(), cx));
+        studio.shoot("just-in-empty.png".into());
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
     fn tour() {
         let mut studio = Studio::open();
         studio.show(|ws, window, cx| {
@@ -530,6 +619,109 @@ fn clicking_the_path_bar_edits_it(cx: &mut TestAppContext) {
     click(parent.center(), cx);
     assert!(!editing(cx));
     workspace.read_with(cx, |ws, _| assert_eq!(ws.cwd, home));
+}
+
+/// The rows the index would have found for `paths`.
+fn arrivals(paths: &[PathBuf]) -> Vec<Entry> {
+    paths
+        .iter()
+        .map(|path| Entry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path: path.clone(),
+            is_dir: false,
+            size: 1,
+            modified: Some(std::time::SystemTime::now()),
+            is_hidden: false,
+            badge: None,
+        })
+        .collect()
+}
+
+/// Files leave the Just in page as they are put away, from the keyboard, and
+/// undo puts the file back on disk.
+#[gpui::test]
+fn new_files_are_filed_from_the_just_in_page(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["docs/", "in/a.pdf", "in/b.pdf", "in/c.pdf"]);
+    let found = arrivals(&["a.pdf", "b.pdf", "c.pdf"].map(|name| home.join("in").join(name)));
+    let (workspace, cx) = open(&home, cx);
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.pin_favorite(home.join("docs"), cx);
+        ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+        ws.set_arrivals(found, cx);
+        window.focus(&ws.focus_handle, cx);
+        ws.move_selection(1, false, cx);
+        // Not a folder: none of these may touch the disk.
+        ws.new_folder_named(Some("new".into()), cx);
+        ws.start_rename(window, cx);
+        assert!(ws.renaming.is_none());
+        ws.activate_selected(window, cx);
+        assert!(ws.context_menu.is_some());
+        ws.menu_key(menus::MenuKey::Confirm, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["b.pdf", "c.pdf"]);
+    assert!(home.join("docs/a.pdf").exists());
+    workspace.update(cx, |ws, cx| {
+        assert_eq!(ws.selection.lead(), Some(0), "ready for the next one");
+        assert!(ws.at_just_in());
+        assert_eq!(ws.watched_dir, None);
+        assert_eq!(ws.path_input.read(cx).text(), filex::just_in::LABEL);
+        assert!(ws.filed.contains(&home.join("docs/a.pdf")));
+        // "Keep Here" takes the file off the list and leaves it alone.
+        let keep = vec![home.join("in/b.pdf")];
+        ws.run_filing(menu_model::Command::KeepHere, keep, &[], cx);
+    });
+    assert_eq!(names(&workspace, cx), ["c.pdf"]);
+    assert!(home.join("in/b.pdf").exists());
+
+    workspace.update(cx, |ws, cx| ws.undo_last(cx));
+    cx.run_until_parked();
+    assert!(home.join("in/a.pdf").exists());
+    workspace.read_with(cx, |ws, _| {
+        assert!(!ws.filed.contains(&home.join("in/a.pdf")), "new again");
+        assert!(ws.at_just_in());
+    });
+}
+
+/// "Other Folder…" browses in Filex itself, not the system's dialog, and
+/// goes back to the page whether it is answered or not.
+#[gpui::test]
+fn other_folder_is_chosen_in_the_same_window(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["docs/deep/", "in/a.pdf", "in/b.pdf"]);
+    let found = arrivals(&["a.pdf", "b.pdf"].map(|name| home.join("in").join(name)));
+    let (workspace, cx) = open(&home, cx);
+    let ask = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+        let paths = vec![home.join("in/b.pdf")];
+        ws.run_filing(menu_model::Command::MoveToOther, paths, &[], cx);
+    };
+    workspace.update(cx, |ws, cx| {
+        ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+        ws.set_arrivals(found, cx);
+        ask(ws, cx);
+        ws.navigate(home.join("in"), NavVia::Other, cx);
+    });
+    cx.run_until_parked();
+    assert!(names(&workspace, cx).is_empty(), "only folders are offered");
+    workspace.update(cx, |ws, cx| {
+        ws.picker_cancel(cx);
+        assert!(ws.picker.is_none() && ws.at_just_in());
+        assert_eq!(ws.selection.lead(), Some(1), "still on that file");
+        assert_eq!(ws.history_back, std::slice::from_ref(&home));
+        // Going to another tab gives up on it as well.
+        ask(ws, cx);
+        ws.open_tab(home.clone(), cx);
+        assert!(ws.picker.is_none());
+        ws.activate_tab(0, cx);
+        assert!(ws.at_just_in());
+
+        ask(ws, cx);
+        ws.navigate(home.join("docs/deep"), NavVia::Other, cx);
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.picker_confirm(None, cx));
+    cx.run_until_parked();
+    assert!(home.join("docs/deep/b.pdf").exists());
+    assert_eq!(names(&workspace, cx), ["a.pdf"]);
 }
 
 /// A server in memory, signed in to and on screen.

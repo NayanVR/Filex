@@ -39,6 +39,12 @@ pub fn is_this_pc(path: &Path) -> bool {
     path.as_os_str() == THIS_PC
 }
 
+/// Whether `path` is one of Filex's own pages (This PC, Just in) rather than
+/// a folder: nothing can be read from it, pasted into it or joined onto it.
+pub fn is_page(path: &Path) -> bool {
+    is_this_pc(path) || crate::just_in::is_just_in(path)
+}
+
 /// Where "up" goes from `path`: its parent folder, or This PC from a
 /// drive root on Windows (Explorer's behavior). `None` at the top.
 pub fn parent_location(path: &Path) -> Option<PathBuf> {
@@ -51,7 +57,7 @@ pub fn parent_location(path: &Path) -> Option<PathBuf> {
 fn parent_or_this_pc(path: &Path, has_this_pc: bool) -> Option<PathBuf> {
     // `Path::parent` would hand back "" for the reserved spelling, and the
     // reserved folder above a server for its root.
-    if is_this_pc(path) || crate::remote::RemotePath::of(path).is_some_and(|p| p.is_root()) {
+    if is_page(path) || crate::remote::RemotePath::of(path).is_some_and(|p| p.is_root()) {
         return None;
     }
     if let Some(parent) = path.parent() {

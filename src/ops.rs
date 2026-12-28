@@ -414,6 +414,11 @@ impl Journal {
         self.batches.pop()
     }
 
+    /// The most recent action, which [`Journal::pop`] would return.
+    pub fn last(&self) -> Option<&[AppliedOp]> {
+        self.batches.last().map(Vec::as_slice)
+    }
+
     /// Put a popped batch back (its disk undo failed; the user can retry
     /// after fixing the cause).
     pub fn restore(&mut self, batch: Vec<AppliedOp>) {

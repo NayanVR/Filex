@@ -48,6 +48,7 @@ impl Workspace {
         if i == self.active_tab || i >= self.tabs.len() {
             return false;
         }
+        self.end_filing_pick(cx);
         self.tabs[self.active_tab] = self.snapshot_active();
         let target = std::mem::replace(&mut self.tabs[i], TabSnapshot::placeholder());
         self.restore_tab(target);
@@ -100,6 +101,7 @@ impl Workspace {
 
     /// Open a new tab at `path` and make it active.
     pub(super) fn open_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.end_filing_pick(cx);
         self.tabs[self.active_tab] = self.snapshot_active();
         self.tabs.push(TabSnapshot::placeholder());
         self.active_tab = self.tabs.len() - 1;
@@ -122,6 +124,7 @@ impl Workspace {
         if self.tabs.len() <= 1 || i >= self.tabs.len() {
             return;
         }
+        self.end_filing_pick(cx);
         fa::track(ev::TabChanged {
             action: ev::TabAction::Closed,
             tabs: self.tabs.len() - 1,

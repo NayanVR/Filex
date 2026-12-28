@@ -382,6 +382,19 @@ Integration. This deliberately opens two pieces of Phase 3's "shell
 integration"; Explorer plugins stay out. Design, limits and per-OS plan:
 **docs/design-default-explorer.md**.
 
+## Phase 2h — Just in (first version 2026-12-28)
+
+A page in the sidebar listing the files that arrived in the last week,
+anywhere, until each is moved or told to stay. Rule-based, from the index:
+`src/just_in.rs` says what counts, `src/workspace/just_in.rs` is the page.
+
+- Counts a file as new by its creation time, so a file moved in or unpacked
+  with an old date is missed. macOS has a "date added" that would fix this.
+- Skips source checkouts, folders that are themselves new (unpacked archives,
+  package downloads), app data, and, outside Downloads, Desktop and home,
+  code and unknown file types.
+- Next: suggest the folder for each file from where similar ones went.
+
 ## Phase 3 — Future (unchanged, still out of scope)
 
 Semantic search / embeddings, content extraction (OCR, PDF), local ML

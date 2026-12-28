@@ -56,7 +56,7 @@ impl Workspace {
     pub(super) fn record_recent(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // A page, or a server's: not a file the index or the recents list
         // can hold (or say still exists).
-        if filex::drives::is_this_pc(&path) || is_remote(&path) {
+        if filex::drives::is_page(&path) || is_remote(&path) {
             return;
         }
         if let Some(client) = self.service.clone() {
@@ -284,6 +284,31 @@ impl Workspace {
 
         let mut content = div();
 
+        // JUST IN. Not in a file dialog: that is for choosing, not tidying.
+        if self.picker.is_none() {
+            let active = self.query.is_empty() && self.at_just_in();
+            let waiting = self.arrivals.as_ref().map_or(0, Vec::len);
+            let count = match waiting {
+                0 => None,
+                filex::just_in::CAP.. => Some(format!("{}+", filex::just_in::CAP)),
+                n => Some(n.to_string()),
+            };
+            content = content.child(
+                ui::sidebar::sidebar_item(
+                    &theme,
+                    "just-in",
+                    Symbol::Tray.path(),
+                    filex::just_in::LABEL,
+                    active,
+                )
+                .children(count.map(|count| ui::sidebar::count_badge(&theme, count)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.clear_search(cx);
+                    this.navigate(filex::just_in::location(), NavVia::SidebarPlace, cx);
+                })),
+            );
+        }
+
         // PLACES.
         let (header, collapsed) = self.section_header(&theme, "places", "Places", cx);
         content = content.child(header);
@@ -305,11 +330,11 @@ impl Workspace {
             content = content.children(places.into_iter().enumerate().map(
                 |(ix, (icon, label, path))| {
                     let active = self.query.is_empty() && self.cwd == path;
-                    ui::sidebar::sidebar_item(&theme, ("place", ix), icon, label, active).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    let row = ui::sidebar::sidebar_item(&theme, ("place", ix), icon, label, active);
+                    self.folder_drop_target(row, path.clone(), theme, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                             this.navigate(path.clone(), NavVia::SidebarPlace, cx);
-                        }),
-                    )
+                        }))
                 },
             ));
         }
@@ -324,23 +349,24 @@ impl Workspace {
                     let (nav, menu) = (path.clone(), path.clone());
                     let tip = display_path(&path);
                     let active = self.query.is_empty() && self.cwd == path;
-                    ui::sidebar::sidebar_item(
+                    let row = ui::sidebar::sidebar_item(
                         &theme,
                         ("favorite", ix),
                         Symbol::Star.path(),
                         label,
                         active,
-                    )
-                    .tooltip(ui::tooltip::text_tooltip(tip, theme))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.navigate(nav.clone(), NavVia::SidebarFavorite, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.open_favorite_menu(menu.clone(), event.position, window, cx);
-                        }),
-                    )
+                    );
+                    self.folder_drop_target(row, path.clone(), theme, cx)
+                        .tooltip(ui::tooltip::text_tooltip(tip, theme))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.navigate(nav.clone(), NavVia::SidebarFavorite, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.open_favorite_menu(menu.clone(), event.position, window, cx);
+                            }),
+                        )
                 }));
             }
         }

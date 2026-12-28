@@ -21,7 +21,7 @@ impl Workspace {
     /// Show a menu of `rows` at `position` and give it keyboard focus.
     /// Replacing an open menu (Folder Icon… swaps in its choices) keeps
     /// the original focus to return to.
-    fn show_menu(
+    pub(super) fn show_menu(
         &mut self,
         position: Point<Pixels>,
         target: MenuTarget,
@@ -99,7 +99,8 @@ impl Workspace {
             },
             count,
             is_dir,
-            from_search,
+            // Rows from many folders, like results: revealed, not renamed.
+            from_search: from_search || self.at_just_in(),
             favorite: is_dir && self.is_favorite(&path, cx),
         };
         let mut rows = menu_model::entry_menu(&facts, menu_model::Capabilities::current());
@@ -142,7 +143,7 @@ impl Workspace {
     ) {
         if self.renaming.is_some()
             || self.conflict.is_some()
-            || self.at_this_pc()
+            || self.at_page()
             || self.load_error.is_some()
         {
             return;
@@ -541,7 +542,7 @@ impl Workspace {
             MenuTarget::Favorite { path }
             | MenuTarget::FolderIcon { path }
             | MenuTarget::Drive { path, .. } => (Some(path.clone()), true, false, None),
-            MenuTarget::Background => (None, true, false, None),
+            MenuTarget::Background | MenuTarget::Filing { .. } => (None, true, false, None),
         };
         let app = match (command, &menu.apps) {
             (Command::OpenInApp(n), AppsLookup::Ready(Some(apps))) => apps.get(n).cloned(),
@@ -559,6 +560,7 @@ impl Workspace {
                     MenuTarget::FolderIcon { .. } => ev::MenuTarget::FolderIcon,
                     MenuTarget::Drive { network: true, .. } => ev::MenuTarget::NetworkDrive,
                     MenuTarget::Drive { network: false, .. } => ev::MenuTarget::Drive,
+                    MenuTarget::Filing { .. } => ev::MenuTarget::JustIn,
                     MenuTarget::Background => ev::MenuTarget::Background,
                 },
                 selected: self.active_selection().len(),
@@ -568,7 +570,15 @@ impl Workspace {
             self.open_folder_icon_menu(path.clone(), position, window, cx);
             return;
         }
+        let filing = match &menu.target {
+            MenuTarget::Filing { paths, folders } => Some((paths.clone(), folders.clone())),
+            _ => None,
+        };
         self.close_menu(cx);
+        if let Some((paths, folders)) = filing {
+            self.run_filing(command, paths, &folders, cx);
+            return;
+        }
         // The folder a folder-level command acts on: the right-clicked
         // folder, or the one on screen for the background menu.
         let folder = path.clone().unwrap_or_else(|| self.cwd.clone());
@@ -693,7 +703,11 @@ impl Workspace {
                     self.disconnect_drive(path, cx);
                 }
             }
-            Command::FolderIcon | Command::OpenSubmenu => {}
+            Command::FolderIcon
+            | Command::OpenSubmenu
+            | Command::MoveTo(_)
+            | Command::MoveToOther
+            | Command::KeepHere => {}
         }
     }
 
@@ -716,7 +730,7 @@ impl Workspace {
     /// Alt+Enter (and the menu's Properties): the selection's properties,
     /// or the open folder's when nothing is selected.
     pub(super) fn properties_action(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.renaming.is_some() || self.settings_open || self.at_this_pc() {
+        if self.renaming.is_some() || self.settings_open || self.at_page() {
             return;
         }
         let mut paths: Vec<PathBuf> = self.selected_paths().into_iter().map(|(p, _)| p).collect();
@@ -799,7 +813,7 @@ impl Workspace {
     /// Given a `name` (Magic's `new folder Projects`) it is made under
     /// that name and just selected.
     pub(super) fn new_folder_named(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        if self.at_this_pc() || !self.query.is_empty() {
+        if self.at_page() || !self.query.is_empty() {
             return;
         }
         let rename = name.is_none();

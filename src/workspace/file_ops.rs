@@ -38,14 +38,15 @@ pub(super) fn verify_search_hits(
 }
 
 impl Workspace {
-    /// Follow successful Filex moves/copies/renames, including undo. A
-    /// choice remains path-based when changes come from outside Filex.
-    pub(super) fn sync_folder_icons(
+    /// Carry folder icons and the Just in page along with successful Filex
+    /// operations, including undo. An icon choice remains path-based when changes come from outside Filex.
+    pub(super) fn follow_applied(
         &mut self,
         applied: &[ops::AppliedOp],
         undo: bool,
         cx: &mut Context<Self>,
     ) {
+        self.follow_filing(applied, undo, cx);
         if self.settings.read(cx).settings().folder_icons.is_empty() {
             return;
         }
@@ -158,7 +159,7 @@ impl Workspace {
     /// cell becomes an input prefilled with the current name, content
     /// preselected so typing replaces it.
     pub(super) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.query.is_empty() || self.settings_open {
+        if !self.query.is_empty() || self.settings_open || self.at_just_in() {
             return;
         }
         let Some(ix) = self.active_selection().lead() else {
@@ -253,8 +254,8 @@ impl Workspace {
             }
             return;
         };
-        if self.at_this_pc() {
-            self.notice = Some("open a drive to paste into it".into());
+        if self.at_page() {
+            self.notice = Some("open a folder to paste into it".into());
             cx.notify();
             return;
         }
@@ -441,7 +442,7 @@ impl Workspace {
         mode: ClipMode,
         cx: &mut Context<Self>,
     ) {
-        if filex::drives::is_this_pc(&dest_dir) || !(is_remote(&dest_dir) || dest_dir.is_dir()) {
+        if filex::drives::is_page(&dest_dir) || !(is_remote(&dest_dir) || dest_dir.is_dir()) {
             return;
         }
         // As between disks in Finder and Explorer: a drop on another
@@ -618,7 +619,7 @@ impl Workspace {
                     this.notice = Some(
                         format!("{verb} {} {}", applied.len(), plural_items(applied.len())).into(),
                     );
-                    this.sync_folder_icons(&applied, false, cx);
+                    this.follow_applied(&applied, false, cx);
                 }
                 analytics::ops_applied(&applied, source, requested, Some(started.elapsed()));
                 if !applied.is_empty() {
@@ -708,7 +709,7 @@ impl Workspace {
                         }
                         .into(),
                     );
-                    this.sync_folder_icons(&applied, false, cx);
+                    this.follow_applied(&applied, false, cx);
                     this.journal.record(applied);
                 }
                 if let Some(error) = failure {
@@ -833,7 +834,7 @@ impl Workspace {
                 match result {
                     Ok(applied) => {
                         this.notice = Some(applied.describe().into());
-                        this.sync_folder_icons(std::slice::from_ref(&applied), false, cx);
+                        this.follow_applied(std::slice::from_ref(&applied), false, cx);
                         analytics::ops_applied(
                             std::slice::from_ref(&applied),
                             ev::OpSource::Single,
@@ -926,7 +927,7 @@ impl Workspace {
                 });
                 match result {
                     Ok(()) => {
-                        this.sync_folder_icons(&batch, true, cx);
+                        this.follow_applied(&batch, true, cx);
                         let label = if batch.len() == 1 {
                             batch[0].describe()
                         } else {

@@ -330,6 +330,7 @@ impl Workspace {
                                 );
                                 this.service_seen = true;
                                 this.daemon_status = status;
+                                this.poll_arrivals(cx);
                                 if changed && refresh && !this.query.is_empty() {
                                     this.update_search(cx);
                                 }

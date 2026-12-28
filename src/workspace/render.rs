@@ -217,8 +217,8 @@ impl Workspace {
             ),
         );
 
-        let this_pc = self.query.is_empty() && !self.in_magic_view() && self.at_this_pc();
-        let browsing = self.query.is_empty() && !self.in_magic_view() && !this_pc;
+        let page = self.query.is_empty() && !self.in_magic_view() && self.at_page();
+        let browsing = self.query.is_empty() && !self.in_magic_view() && !page;
         ui::top_bar::top_bar()
             .child(left)
             .child(search)
@@ -228,9 +228,9 @@ impl Workspace {
     /// Give the current location and its layout controls one stable home.
     fn render_content_header(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = *cx.theme();
-        let this_pc = self.query.is_empty() && !self.in_magic_view() && self.at_this_pc();
-        // This PC has its own tile layout, so no list/grid controls.
-        let browsing = self.query.is_empty() && !self.in_magic_view() && !this_pc;
+        let page = self.query.is_empty() && !self.in_magic_view() && self.at_page();
+        // Pages have their own layout, so no list/grid controls.
+        let browsing = self.query.is_empty() && !self.in_magic_view() && !page;
         if self.in_magic_view() {
             let (title, subtitle, controls) = self.magic_header(cx);
             return ui::pane::content_header(&theme, title, subtitle, controls);
@@ -245,7 +245,9 @@ impl Workspace {
         } else {
             self.tab_title(self.active_tab)
         };
-        let subtitle: SharedString = if this_pc {
+        let subtitle: SharedString = if page && self.at_just_in() {
+            "Files that arrived anywhere on your computer in the last 7 days.".into()
+        } else if page {
             this_pc::drive_count(self.drives.len()).into()
         } else if browsing {
             ui::status_bar::item_count(self.entries.len()).into()
@@ -432,6 +434,9 @@ impl Workspace {
         // No drop target: This PC isn't a folder anything can land in.
         if self.at_this_pc() {
             return self.render_this_pc(cx);
+        }
+        if self.at_just_in() {
+            return self.render_just_in(cx);
         }
         let inner = if let Some(err) = self.load_error.clone().filter(|_| is_remote(&self.cwd)) {
             self.render_server_error(err, cx)

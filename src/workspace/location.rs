@@ -27,6 +27,9 @@ fn resolve(
     {
         return Ok(filex::drives::this_pc());
     }
+    if filex::just_in::is_just_in(cwd) && text == filex::just_in::LABEL {
+        return Ok(cwd.to_path_buf());
+    }
     if text == "~" {
         return home
             .map(Path::to_path_buf)
@@ -40,8 +43,8 @@ fn resolve(
     let path = PathBuf::from(text);
     if path.is_absolute() {
         Ok(path)
-    } else if filex::drives::is_this_pc(cwd) {
-        // This PC isn't a folder, so there is nothing to be relative to.
+    } else if filex::drives::is_page(cwd) {
+        // A page isn't a folder, so there is nothing to be relative to.
         Err("Enter a full path, like C:\\Users.".into())
     } else {
         Ok(cwd.join(path))
@@ -137,7 +140,7 @@ impl Workspace {
                 return;
             }
         };
-        if filex::drives::is_this_pc(&target) {
+        if filex::drives::is_page(&target) {
             window.focus(&self.focus_handle, cx);
             self.clear_search(cx);
             self.navigate(target, NavVia::PathBar, cx);
@@ -305,7 +308,7 @@ fn collapse(mut trail: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
 /// The breadcrumb trail for `cwd`: each folder from the top down with the
 /// path it opens. A folder inside the home folder starts at "Home".
 fn crumbs(cwd: &Path, home: Option<&Path>) -> Vec<(String, PathBuf)> {
-    if filex::drives::is_this_pc(cwd) {
+    if filex::drives::is_page(cwd) {
         return vec![(display_path(cwd), cwd.to_path_buf())];
     }
     let mut trail: Vec<(String, PathBuf)> = cwd

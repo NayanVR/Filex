@@ -779,6 +779,15 @@ struct Workspace {
     recents: Recents,
     /// Where `recents` is saved; `None` keeps it for the session.
     recents_file: Option<PathBuf>,
+    /// Files that just came in, as last asked; `None` until the first answer.
+    arrivals: Option<Vec<Entry>>,
+    /// The index epoch `arrivals` answers for; `None` asks again.
+    arrivals_epoch: Option<u64>,
+    arrivals_at: std::time::Instant,
+    arrivals_task: Option<gpui::Task<()>>,
+    /// New files already put away, and where that is remembered.
+    filed: filex::just_in::Filed,
+    filed_file: Option<PathBuf>,
     /// Sidecar tag index: enumeration source for the sidebar TAGS section
     /// and the `tag:` filter, and the store whose path keys our file ops
     /// migrate. Shared into background closures, which persist it.
@@ -826,6 +835,7 @@ mod flow_tests;
 mod folder_watch;
 mod input;
 mod integration;
+mod just_in;
 mod location;
 mod magic;
 mod menus;
@@ -980,6 +990,7 @@ impl Workspace {
             .as_deref()
             .map(Recents::load)
             .unwrap_or_default();
+        let filed_file = (env.recents_file.as_ref()).map(|file| file.with_file_name("filed.json"));
         shortcuts::install(&settings.read(cx).settings().keyboard_shortcuts.clone(), cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
@@ -1096,6 +1107,14 @@ impl Workspace {
             history_forward: Vec::new(),
             recents,
             recents_file: env.recents_file,
+            arrivals: None,
+            arrivals_epoch: None,
+            arrivals_at: std::time::Instant::now(),
+            arrivals_task: None,
+            filed: (filed_file.as_deref())
+                .map(filex::just_in::Filed::load)
+                .unwrap_or_default(),
+            filed_file,
             tags: std::sync::Arc::new(PlatformTags::load(env.tags_file)),
             drives: Vec::new(),
             search_debounce: None,

@@ -227,6 +227,8 @@ labels! {
         FolderIcon = "folder_icon",
         NetworkDrive = "network_drive",
         Drive = "drive",
+        /// The "Move to" choices on the Just in page.
+        JustIn = "just_in",
         Background = "background",
     }
 

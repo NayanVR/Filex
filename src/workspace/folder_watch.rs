@@ -94,7 +94,7 @@ impl Workspace {
     /// before the first listing). Cheap: only queues the path.
     pub(super) fn sync_folder_watch(&mut self) {
         let target = Some(self.listed_dir.clone())
-            .filter(|dir| !dir.as_os_str().is_empty() && !filex::drives::is_this_pc(dir))
+            .filter(|dir| !dir.as_os_str().is_empty() && !filex::drives::is_page(dir))
             // Servers don't report changes: F5 and Filex's own operations
             // refresh those.
             .filter(|dir| !is_remote(dir));
@@ -110,7 +110,7 @@ impl Workspace {
     /// A reload would yank something the user is in the middle of: search
     /// results, a full-screen view, a rename editor, an armed delete, or a
     /// context menu (its Rename acts on a row index).
-    fn refresh_blocked(&self) -> bool {
+    pub(super) fn refresh_blocked(&self) -> bool {
         !self.query.is_empty() || self.briefly_blocked()
     }
 

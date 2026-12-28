@@ -168,7 +168,7 @@ impl Workspace {
                 if !applied.is_empty() {
                     this.notice =
                         Some(format!("{} {done} {}", verb.past_tense(), plural_items(done)).into());
-                    this.sync_folder_icons(&applied, false, cx);
+                    this.follow_applied(&applied, false, cx);
                     analytics::ops_applied(
                         &applied,
                         ev::OpSource::Magic,
@@ -560,7 +560,7 @@ impl Workspace {
         let scope = match self.search_scope {
             SearchScope::Anywhere => None,
             // This PC holds every drive, so its "current dir" is everywhere.
-            SearchScope::CurrentDir if self.at_this_pc() => None,
+            SearchScope::CurrentDir if self.at_page() => None,
             SearchScope::CurrentDir => Some(self.cwd.clone()),
         };
         if let Some(session) = &mut self.search_session {

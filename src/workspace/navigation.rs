@@ -79,6 +79,10 @@ impl Workspace {
             self.show_this_pc(cx);
             return gpui::Task::ready(());
         }
+        if filex::just_in::is_just_in(path) {
+            self.show_just_in(cx);
+            return gpui::Task::ready(());
+        }
         self.last_load_start = std::time::Instant::now();
         self.path_request = self.path_request.wrapping_add(1);
         let request = self.path_request;
@@ -276,7 +280,12 @@ impl Workspace {
     /// Find the sections of the listing just installed. It was sorted with
     /// the current settings: a change to them drops loads in flight.
     fn regroup(&mut self, cx: &gpui::App) {
-        self.groups = Groups::new(&self.entries, &self.settings.read(cx).settings().sort);
+        let mut sort = self.settings.read(cx).settings().sort;
+        if self.at_just_in() {
+            // Always newest first, so the user's grouping doesn't fit.
+            sort.group = filex::settings::GroupBy::None;
+        }
+        self.groups = Groups::new(&self.entries, &sort);
     }
 
     /// After a tab switch: re-issue the load that was in flight when the
@@ -304,7 +313,7 @@ impl Workspace {
 
     /// [`apply_directory`](Self::apply_directory); `keep` (auto-refresh)
     /// carries the selection over by path and leaves Quick Look open.
-    fn install_listing(
+    pub(super) fn install_listing(
         &mut self,
         path: &Path,
         mut entries: Vec<Entry>,
@@ -639,7 +648,9 @@ impl Workspace {
             self.magic_enter(window, cx);
             return;
         }
-        if let Some(ix) = self.active_selection().lead() {
+        if self.query.is_empty() && self.at_just_in() {
+            self.file_selected(window, cx);
+        } else if let Some(ix) = self.active_selection().lead() {
             self.activate(ix, cx);
         } else if self.picker.is_some() {
             // Picking with nothing selected: Enter accepts the current
