@@ -184,6 +184,7 @@ impl Workspace {
                     state.layout.lines.len(),
                     cx.processor(|this, range: Range<usize>, _window, cx| {
                         let theme = *cx.theme();
+                        let now = std::time::SystemTime::now();
                         // Pictures get their thumbnail (lazy, like the file
                         // list): approving the deletion of 80 screenshots by
                         // file name alone is guesswork. Drawn first, since
@@ -347,10 +348,7 @@ impl Workspace {
                                         .and_then(|op| state.meta.get(op.source()))
                                         .map(|&(size, modified)| {
                                             (
-                                                SharedString::from(format_modified(
-                                                    modified,
-                                                    std::time::SystemTime::now(),
-                                                )),
+                                                SharedString::from(format_modified(modified, now)),
                                                 SharedString::from(format_size(size)),
                                             )
                                         });
@@ -687,7 +685,7 @@ impl Workspace {
         // The panel's *current* width, so columns reflow in step with its
         // slide rather than jumping at the start or end of it.
         let preview_w = ui::details::fitted_width(
-            settings.preview_width,
+            self.preview_drag.unwrap_or(settings.preview_width),
             f32::from(window.viewport_size().width) - ui::sidebar::SIDEBAR_WIDTH,
         ) * self.preview_frac;
         // Approximate content width: the window minus the sidebar, the
@@ -820,6 +818,8 @@ impl Workspace {
             self.entries.len(),
             cx.processor(|this, range: Range<usize>, window, cx| {
                 let theme = *cx.theme();
+                // One clock read per frame, not per row (FIL-15).
+                let now = std::time::SystemTime::now();
                 // An open context menu is about the selection: keep it lit,
                 // as Finder does, rather than greying it like lost focus.
                 let focused = this.focus_handle.is_focused(window) || this.context_menu.is_some();
@@ -882,7 +882,7 @@ impl Workspace {
                                 if pending {
                                     String::new()
                                 } else {
-                                    format_modified(modified, std::time::SystemTime::now())
+                                    format_modified(modified, now)
                                 },
                             ))
                             .child(ui::list_row::detail_cell(
@@ -949,6 +949,8 @@ impl Workspace {
             self.results.len(),
             cx.processor(|this, range: Range<usize>, window, cx| {
                 let theme = *cx.theme();
+                // One clock read per frame, not per row (FIL-15).
+                let now = std::time::SystemTime::now();
                 // The plain words of the query, to light up in each name.
                 let words: Vec<String> = this
                     .query
@@ -994,9 +996,7 @@ impl Workspace {
                                 &theme,
                                 ui::list_row::MODIFIED_COL_WIDTH,
                                 facts
-                                    .map(|(_, modified)| {
-                                        format_modified(modified, std::time::SystemTime::now())
-                                    })
+                                    .map(|(_, modified)| format_modified(modified, now))
                                     .unwrap_or_default(),
                             ))
                             .child(ui::list_row::detail_cell(

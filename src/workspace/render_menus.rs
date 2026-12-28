@@ -438,18 +438,21 @@ impl Workspace {
             return None;
         }
         let width = ui::details::fitted_width(
-            self.settings.read(cx).settings().preview_width,
+            self.preview_drag
+                .unwrap_or(self.settings.read(cx).settings().preview_width),
             f32::from(window.viewport_size().width) - ui::sidebar::SIDEBAR_WIDTH,
         );
         let panel = self.render_details_content(window, cx);
         Some(
             div()
+                .relative()
                 .flex_none()
                 .h_full()
                 .w(px(width * frac))
                 .overflow_hidden()
                 .opacity(frac)
                 .child(panel)
+                .child(ui::details::resize_handle(cx.theme()))
                 .into_any_element(),
         )
     }
@@ -461,7 +464,7 @@ impl Workspace {
     ) -> gpui::AnyElement {
         let settings = self.settings.read(cx).settings();
         let width = ui::details::fitted_width(
-            settings.preview_width,
+            self.preview_drag.unwrap_or(settings.preview_width),
             f32::from(window.viewport_size().width) - ui::sidebar::SIDEBAR_WIDTH,
         );
         let theme = *cx.theme();

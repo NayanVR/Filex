@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use gpui::{Context, EventEmitter};
 
-use filex::settings::{Settings, SettingsWriter, default_settings_file};
+use filex::settings::{Settings, SettingsWriter};
 
 pub enum SettingsEvent {
     /// Previous settings snapshot; read the store for the new values.
@@ -32,8 +32,8 @@ impl SettingsStore {
     /// Load settings, writing first-run defaults immediately so the
     /// installer's choices are recorded once. A corrupt file logs
     /// a warning and runs on defaults; the next change overwrites it.
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let file = default_settings_file();
+    /// `file` is where settings live; `None` keeps them for the session.
+    pub fn new(file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let mut first_run = false;
         let settings = match &file {
             Some(path) => {

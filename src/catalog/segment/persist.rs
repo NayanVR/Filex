@@ -173,7 +173,7 @@ impl Segment {
         segment.remap(&reader.fresh_mapping()?)?;
         // Decoded validation text must not survive as allocator cache in the
         // long-lived query process after the bounded caches have been reset.
-        crate::catalog::storage::release_builder_memory();
+        crate::catalog::storage::release_unused_memory();
         Ok(segment)
     }
 

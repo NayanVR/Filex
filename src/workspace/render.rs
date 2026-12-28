@@ -720,6 +720,7 @@ impl Render for Workspace {
         let reveal = self.reveal_time(window);
         let searching = !self.query.is_empty();
         let theme = *cx.theme();
+        self.finish_preview_drag(cx);
         let preview_open = self.settings.read(cx).settings().preview_open;
         self.preview_frac = self.preview_motion.fraction(preview_open, window);
         if self.settings_open {
@@ -884,6 +885,19 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
             }))
+            // Dragging the details panel's divider; saved once, when the
+            // drag ends (see `finish_preview_drag`).
+            .on_drag_move(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ui::details::ResizeDrag>, window, cx| {
+                    let width = ui::details::dragged_width(
+                        f32::from(window.viewport_size().width),
+                        f32::from(event.event.position.x),
+                    );
+                    if this.preview_drag.replace(width) != Some(width) {
+                        cx.notify();
+                    }
+                },
+            ))
             // A filex drag that leaves the window becomes an OS file drag.
             .on_drag_move(cx.listener(
                 |this, event: &gpui::DragMoveEvent<DragItems>, window, cx| {

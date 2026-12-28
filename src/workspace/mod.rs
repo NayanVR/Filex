@@ -552,6 +552,8 @@ struct Workspace {
     /// move together.
     preview_motion: ui::motion::Toggle,
     preview_frac: f32,
+    /// The details panel's width while its divider is being dragged.
+    preview_drag: Option<f32>,
     /// The settings page's eased wheel scrolling.
     settings_scroll: ui::motion::SmoothScroll,
     /// The files of the filex drag in progress (refreshed on each drag
@@ -744,6 +746,8 @@ struct Workspace {
     history_forward: Vec<PathBuf>,
     /// Recently-opened folders/files (local-only usage log).
     recents: Recents,
+    /// Where `recents` is saved; `None` keeps it for the session.
+    recents_file: Option<PathBuf>,
     /// Sidecar tag index: enumeration source for the sidebar TAGS section
     /// and the `tag:` filter, and the store whose path keys our file ops
     /// migrate. Shared into background closures, which persist it.
@@ -784,7 +788,10 @@ mod analytics;
 mod app;
 mod connect;
 mod delete_prompt;
+mod environment;
 mod file_ops;
+#[cfg(test)]
+mod flow_tests;
 mod folder_watch;
 mod input;
 mod integration;
@@ -832,7 +839,11 @@ impl Workspace {
     }
 
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let cwd = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        Self::with_environment(environment::Environment::from_os(), cx)
+    }
+
+    fn with_environment(env: environment::Environment, cx: &mut Context<Self>) -> Self {
+        let cwd = env.home;
         let search_input = cx.new(SearchInput::new);
         search_input.update(cx, |input, _| input.set_propagate_empty(false));
         let subscription = cx.subscribe(&search_input, |this, _input, event, cx| match event {
@@ -895,7 +906,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let settings = cx.new(SettingsStore::new);
+        let settings = cx.new(|cx| SettingsStore::new(env.settings_file, cx));
         // Settings changes re-derive everything visible that depends on
         // them (the hidden-file filter on the browse list, and the
         // active color theme).
@@ -930,8 +941,10 @@ impl Workspace {
                     this.apply_theme(cx);
                 }
             });
-        let recents = filex::recents::default_recents_file()
-            .map(|file| Recents::load(&file))
+        let recents = env
+            .recents_file
+            .as_deref()
+            .map(Recents::load)
             .unwrap_or_default();
         shortcuts::install(&settings.read(cx).settings().keyboard_shortcuts.clone(), cx);
         let mut this = Self {
@@ -950,6 +963,7 @@ impl Workspace {
             appearance: WindowAppearance::Dark,
             preview_motion: Default::default(),
             preview_frac: 0.,
+            preview_drag: None,
             settings_scroll: Default::default(),
             this_pc_selected: None,
             drag_in_flight: None,
@@ -1041,10 +1055,8 @@ impl Workspace {
             history_back: Vec::new(),
             history_forward: Vec::new(),
             recents,
-            tags: std::sync::Arc::new(PlatformTags::load(
-                filex::tags::default_tags_file()
-                    .unwrap_or_else(|| std::env::temp_dir().join("filex").join("tags.json")),
-            )),
+            recents_file: env.recents_file,
+            tags: std::sync::Arc::new(PlatformTags::load(env.tags_file)),
             drives: Vec::new(),
             search_debounce: None,
             search_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1066,7 +1078,9 @@ impl Workspace {
         let picker_process = cx.has_global::<picker::PickerProcess>();
         // Before the first load, so its folder gets watched. The picker
         // too: a file another app saves should appear in the dialog.
-        this.spawn_folder_watch(cx);
+        if env.services {
+            this.spawn_folder_watch(cx);
+        }
         if !picker_process {
             this.load_dir(&cwd, cx);
         }
@@ -1074,6 +1088,9 @@ impl Workspace {
             this.start_onboarding(cx);
         }
         this.refresh_sidebar_tags(cx);
+        if !env.services {
+            return this;
+        }
         this.spawn_service_probe(cx);
         this.spawn_fda_check(cx);
         this.spawn_drive_refresh(cx);

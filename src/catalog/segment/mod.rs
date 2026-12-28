@@ -176,7 +176,7 @@ impl Segment {
         raw.shrink_to_fit();
         raw_offsets.shrink_to_fit();
         ensure!(ids.len() < u32::MAX as usize, "too many catalog files");
-        super::storage::release_builder_memory();
+        super::storage::release_unused_memory();
         let raw_name =
             |n: u32| &raw[raw_offsets[n as usize] as usize..raw_offsets[n as usize + 1] as usize];
         // Three independent passes over the finished columns: metadata
@@ -254,7 +254,7 @@ impl Segment {
         let sizes: Column<_> = sizes.into();
         let mtimes: Column<_> = mtimes.into();
         let children: Column<_> = children.into();
-        super::storage::release_builder_memory();
+        super::storage::release_unused_memory();
         Ok(Self {
             root_counts,
             root_files,

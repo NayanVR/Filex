@@ -9,6 +9,25 @@ use super::*;
 /// date columns flashing.
 const BACKFILL_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// A replaced listing at least this long is freed off the UI thread and its
+/// pages handed back to the OS.
+const LARGE_LISTING: usize = 10_000;
+
+/// Drops a listing no longer shown. A large one is several allocations per
+/// entry: freeing it here would stall a frame, and the allocator then keeps
+/// the pages, so the footprint never fell after leaving a 100k-item folder
+/// (FIL-57).
+fn free_listing(entries: Vec<Entry>, cx: &gpui::App) {
+    if entries.len() >= LARGE_LISTING {
+        cx.background_executor()
+            .spawn(async move {
+                drop(entries);
+                filex::catalog::storage::release_unused_memory();
+            })
+            .detach();
+    }
+}
+
 impl Workspace {
     /// Reload or load without a navigation cause (after a file op, a
     /// settings change). Reported as `NavVia::Other` only if it lands on a
@@ -186,7 +205,7 @@ impl Workspace {
                 }
                 self.refresh_preview(cx);
             }
-            Err(err) => self.show_load_error(path, format!("{err:#}")),
+            Err(err) => self.show_load_error(path, format!("{err:#}"), cx),
         }
         cx.notify();
         true
@@ -227,9 +246,9 @@ impl Workspace {
 
     /// A failed load: drop the previous rows so nothing on screen (or in
     /// the selection) points into a folder the user has left.
-    fn show_load_error(&mut self, path: &Path, err: String) {
+    fn show_load_error(&mut self, path: &Path, err: String, cx: &mut Context<Self>) {
         self.listed_dir = path.to_path_buf();
-        self.entries.clear();
+        free_listing(std::mem::take(&mut self.entries), cx);
         self.selection.clear();
         self.load_error = Some(err.into());
         self.sync_folder_watch();
@@ -306,6 +325,7 @@ impl Workspace {
         } else {
             self.selection.clear();
         }
+        free_listing(old, cx);
         // Any in-flight rename points at rows that no longer exist, and
         // an open delete prompt belongs to the folder being left.
         self.renaming = None;
@@ -326,6 +346,19 @@ impl Workspace {
         }
         self.sync_path(cx);
         self.sync_folder_watch();
+    }
+
+    /// Save the details panel's width once its divider is let go, wherever
+    /// that was (gpui only reports drops that land on a drop target).
+    pub(super) fn finish_preview_drag(&mut self, cx: &mut Context<Self>) {
+        if cx.has_active_drag() {
+            return;
+        }
+        if let Some(width) = self.preview_drag.take() {
+            self.settings.update(cx, |store, cx| {
+                store.update(cx, |settings| settings.preview_width = width);
+            });
+        }
     }
 
     /// Schedule a thumbnail decode for a visible image row (no-op if
