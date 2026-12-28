@@ -77,6 +77,15 @@ pub struct Status {
     /// Set while a full walk runs. Absent from daemons before v0.3.4.
     #[serde(default)]
     pub progress: Option<Progress>,
+    /// Size of the index on disk, and what the last build cost: its time and
+    /// the daemon's memory right after it. Taken once per published build, so
+    /// polling costs nothing. Zero until the first; absent from older daemons.
+    #[serde(default)]
+    pub index_bytes: u64,
+    #[serde(default)]
+    pub build_ms: u64,
+    #[serde(default)]
+    pub memory_bytes: u64,
 }
 /// How far a full walk (first index, reconcile) has got.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,6 +480,9 @@ mod tests {
                     indexing: true,
                     recent: vec!["a".into(), "b".into()],
                 }),
+                index_bytes: 14,
+                build_ms: 11,
+                memory_bytes: 57,
             }),
             Response::Page(Page {
                 partial: true,

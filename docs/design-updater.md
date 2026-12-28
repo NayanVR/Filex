@@ -64,11 +64,27 @@ filex-indexd (user)                             │ msiexec /i … /qn /norestar
    install in progress"), nothing was replaced: the service runs the same
    pending-record handling itself.
 
+### Update on exit
+
+If Filex quits while the banner offers a ready update, the app sends
+`ApplyOnExit` as its last act (FIL-32). The service, which has usually idled
+out and dropped the payload by then, checks and downloads again if it must. It
+then waits up to 30 s for `filex.exe` to be gone **in every session** and runs
+the same install, with no session in the pending record, so nothing is
+reopened. If a window is still open the update stays `Ready` for next time. An
+update whose banner was dismissed is not installed.
+
+Whatever the trigger, the updater restarts `filex-hotkey.exe` in every
+signed-in session afterwards; it leaves at once for users who have Win+E off.
+
+Known gap: opening Filex in the seconds while msiexec runs can leave a file in
+use, and Windows then finishes at the next restart.
+
 ## Security rules
 
 - **No client-supplied URLs, paths or arguments.** The protocol is `Hello`,
-  `Status`, `Check`, `Apply`. Manifest URL and Ed25519 public key are compiled
-  in (`filex::updater::{MANIFEST_URL, UPDATE_PUBLIC_KEY}`).
+  `Status`, `Check`, `Apply`, `ApplyOnExit`. Manifest URL and Ed25519 public
+  keys are compiled in (`filex::updater::{MANIFEST_URL, UPDATE_PUBLIC_KEYS}`).
 - **Verify before anything runs:** `download_and_verify` gate; the bytes
   handed to msiexec are the exact verified bytes (written by SYSTEM into an
   admin-only directory; re-hashed after the write).
@@ -96,7 +112,7 @@ how the updater quiesces it before an install:
 | Kind | Quiesce | Example |
 |---|---|---|
 | `App` | asked to quit; terminated after the grace period | `filex.exe` |
-| `UserProcess` | terminated (must be crash-safe) | `filex-indexd.exe` |
+| `UserProcess` | terminated (must be crash-safe) | `filex-indexd.exe`, `filex-hotkey.exe` |
 | `Service` | stopped through the SCM | future MFT helper |
 | `Updater` (self) | never stopped by itself; the MSI stops it | `filex-updater.exe` |
 
@@ -135,12 +151,12 @@ must be updated by hand once.
 ## Open items
 
 - Manual round-trip on real Windows (FIL-31) — the acceptance test.
-- Ed25519 key rotation (FIL-12) — a compromised key still means a SYSTEM-level
-  install; a second embedded key would allow rotation.
-- "Apply when Filex is closed" (update without a click) — FIL-32.
+- Embed the rollover key (FIL-12): the client side is done, the owner has to
+  generate the key (design-distribution.md, "Release key").
 - Authenticode check of the MSI once releases are code-signed (FIL-9), as a
   second gate next to Ed25519.
-- Index-source trait in the daemon (FIL-33) — prerequisite for an MFT helper.
+- An MFT helper would implement `daemon/source.rs`'s `IndexSource` (FIL-33)
+  and pass its contract tests; the builder and server need no change.
 - Other users' sessions: their Filex is terminated without warning during an
   install. Acceptable for now (rare); a per-session notice would need the
   service to message other sessions.

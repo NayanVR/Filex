@@ -5,7 +5,9 @@
 //! metadata rows. The workspace supplies the values (and fetches the
 //! lazy ones — created time, image dimensions — off-thread).
 
-use gpui::{Div, ElementId, Rgba, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    Context, Div, ElementId, Render, Rgba, SharedString, Stateful, Window, div, prelude::*, px,
+};
 
 use filex::tags::TagColor;
 
@@ -27,6 +29,41 @@ pub fn clamp_width(width: f32) -> f32 {
 /// `available` excludes the sidebar. The preference itself remains unchanged.
 pub fn fitted_width(requested: f32, available: f32) -> f32 {
     clamp_width(requested).min((available - MIN_CONTENT_WIDTH).max(MIN_WIDTH))
+}
+
+/// The width a drag of the panel's left edge to `pointer_x` asks for. The
+/// panel ends at the canvas's right edge, [`CANVAS_INSET`] inside the window.
+pub fn dragged_width(viewport_width: f32, pointer_x: f32) -> f32 {
+    clamp_width(viewport_width - CANVAS_INSET - pointer_x)
+}
+
+/// The content canvas's right margin (`mr_2`) and border.
+const CANVAS_INSET: f32 = 9.;
+
+/// Marks a drag of the panel's divider. Draws nothing under the pointer:
+/// the panel itself follows it.
+#[derive(Clone, Copy)]
+pub struct ResizeDrag;
+
+impl Render for ResizeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The grab strip along the panel's left edge. The window root watches for
+/// [`ResizeDrag`] moves and sets the width.
+pub fn resize_handle(theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("details-resize")
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(px(6.))
+        .cursor_col_resize()
+        .hover(|s| s.bg(theme.border))
+        .on_drag(ResizeDrag, |drag, _, _, cx| cx.new(|_| *drag))
 }
 
 /// A scrollable details column with a quiet heading. No fill of its own:

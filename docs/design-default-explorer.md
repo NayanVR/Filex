@@ -5,11 +5,14 @@ Status: in progress (started 2026-10-27).
 | Piece | State |
 | --- | --- |
 | Launch args (Explorer syntax), single-instance hand-off | Done, tested |
-| Windows default-explorer registration + Settings › Integration | Done. Tried live 2026-10-27 on Windows 11: folders and drives open in Filex (forwarded as tabs), unregister restores the registry byte-for-byte. **Win+E still opens Explorer** |
+| Windows default-explorer registration + Settings › Integration | Done. Tried live 2026-10-27 on Windows 11: folders and drives open in Filex (forwarded as tabs), unregister restores the registry byte-for-byte |
+| Win+E (`filex-hotkey`) | Built 2026-12-28, own switch. Compiles; not yet tried on a real machine |
 | Picker mode (`filex --pick`) | Done; Open / Save / Select Folder, type filter (listing and search), overwrite prompt, owned by and centered over the asking window |
 | Windows dialog shim (x64) | Done; verified end to end through the built DLL (`examples/show_dialog.rs`): open, multi-select, folder, save to a new file, overwrite (Replace / No), cancel. Tried in real apps 2026-10-28 (see the table below) |
 | MSI: ship the shim, unregister on uninstall | Done; the release workflow's MSI install smoke test turns both switches on and checks uninstall removes them |
-| 32-bit shim, Linux, macOS | Not started |
+| Windows dialog shim (x86) | Built 2026-12-28; the release smoke test loads it in a 32-bit process and checks its registration. Not yet tried in a real 32-bit app |
+| Linux default file manager, "Show in folder", portal backend | Built 2026-12-28. D-Bus side tested over real D-Bus messages; not yet tried on a real desktop |
+| macOS | Not started |
 
 Picker latency (release, time to visible window, 2026-10-27, 5 runs):
 Filex median 339 ms (cold first run 1018 ms) vs the system dialog's
@@ -30,7 +33,7 @@ scope. The owner decided on 2026-10-27 to open up two specific pieces of it:
 
 1. **Filex as the default file explorer** — a "full takeover": folders,
    drives, This PC and Win+E open in Filex instead of Explorer (Win+E
-   turned out not to be reachable through the registry; see §1).
+   is not reachable through the registry and needs its own helper; see §1).
 2. **Replacing the OS Open/Save pickers** that other apps show.
 
 Still out of scope: Explorer/Finder *plugins* (context-menu handlers,
@@ -87,8 +90,21 @@ turn into `D:"`; `launch` maps a trailing `"` back to `\`.
 
 **Win+E** (checked live on Windows 11, 2026-10-27): the hotkey does not
 go through the launcher's registry verbs, so it keeps opening Explorer.
-Taking it over would need a resident low-level keyboard hook, which is a
-separate decision (it runs in every session, and AV tools watch for it).
+Taking it over needs a resident low-level keyboard hook. Decided 2026-12-28
+(FIL-58): yes, as a **separate, opt-in** switch.
+
+- `filex-hotkey.exe` is its own small process (`src/hotkey/`). Windows delays
+  every key press in the session until the hook returns, so it shares no thread
+  or process with the UI or the indexer, and the callback only updates a flag
+  and posts a message.
+- The switch *is* the `FilexHotkey` value under `HKCU\…\Run`; there is no other
+  state. Turning it off deletes the value and ends the process through a named
+  event, which removes the hook. `--unregister-shell` (uninstall) does the same.
+- The hidden E is followed by a press of an unassigned key, or Windows would
+  open Start when the Windows key is released.
+- **Limits:** with an elevated window in front, Windows does not show keys to an
+  unelevated hook, so Win+E opens Explorer there. Antivirus heuristics may flag
+  keyboard hooks, one more reason the binary holds nothing else.
 
 The MSI's uninstall runs `filex.exe --unregister-shell` for the
 uninstalling user (not on upgrades), so folders never point at a deleted
@@ -101,10 +117,22 @@ spawn `explorer.exe` by full path, the taskbar's File Explorer pin.
 
 ### Linux
 
-`xdg-mime default filex.desktop inode/directory`, plus the
-`org.freedesktop.FileManager1` D-Bus service (`ShowFolders`,
-`ShowItems`) that browsers use for "Show in folder". Not started — needs
-a D-Bus dependency decision (zbus pulls an async runtime).
+`shell_integration::linux`; per-user files only, all put back on unregister:
+
+| File | Effect |
+| --- | --- |
+| `~/.local/share/applications/dev.filex.app.folders.desktop` | Hidden entry that opens folders in this `filex` |
+| `inode/directory` in `~/.config/mimeapps.list` | Makes it the default (what `xdg-mime default` edits). The old value is kept in `~/.local/share/filex/shell-integration.json` |
+| `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service` | "Show in folder" from browsers starts `filex --file-manager-service` |
+
+**D-Bus dependency (decided 2026-12-28):** `zbus`, at the version GPUI's Linux
+platform already links, so it adds no new runtime. The daemon does not link it.
+The service process opens no window: it runs `filex /select, <item>` and
+leaves after a minute without calls.
+
+**Limits:** a file manager that is already running (Nautilus keeps itself
+alive) holds the `FileManager1` name until it exits or the user signs out.
+`ShowItems` with several items of one folder selects the first.
 
 ### macOS
 
@@ -177,8 +205,21 @@ upgrades may need those apps closed (Restart Manager prompts).
 
 `xdg-desktop-portal` FileChooser backend
 (`org.freedesktop.impl.portal.FileChooser`) — the sanctioned way to
-replace the picker for GTK/Qt/Flatpak apps. Same D-Bus decision as
-above. Not started.
+replace the picker for GTK/Qt/Flatpak apps. `filex --portal-service`
+(`shell_integration::linux_service`) turns each call into a
+`picker::PickRequest` for `filex --pick`.
+
+Registered with a `.portal` file and a D-Bus service file under
+`~/.local/share`, and `FileChooser=filex;<previous>` in `portals.conf`. Two
+things to know about that file:
+
+- xdg-desktop-portal reads the **first** configuration it finds and merges
+  nothing, so a new user file starts as a copy of the one in effect.
+- Before 1.20, it looks for backends in system directories only. It then skips
+  `filex` and uses the previous backend: no harm, but no Filex dialog either.
+
+Extra controls (`choices`, such as an encoding list) are not shown; the app gets
+its own proposed values back. Dialogs are not attached to the asking window.
 
 ### macOS
 

@@ -45,7 +45,7 @@ mod service {
     use filex::updater::windows::effects::WindowsEffects;
     use filex::updater::windows::security::PIPE_SDDL;
     use filex::updater::windows::{pipe, scm};
-    use filex::updater::{MANIFEST_URL, PIPE_NAME, UPDATE_PUBLIC_KEY};
+    use filex::updater::{MANIFEST_URL, PIPE_NAME, UPDATE_PUBLIC_KEYS};
 
     const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
     /// `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`: not launched by the SCM.
@@ -54,7 +54,7 @@ mod service {
     fn config() -> Config {
         Config {
             manifest_url: MANIFEST_URL.into(),
-            public_key: UPDATE_PUBLIC_KEY.into(),
+            public_keys: UPDATE_PUBLIC_KEYS.iter().map(|k| k.to_string()).collect(),
             current_version: CURRENT_VERSION.into(),
         }
     }
@@ -84,7 +84,7 @@ mod service {
         let manifest = Manifest::parse(&String::from_utf8(json)?)?;
         println!("installed: {CURRENT_VERSION}");
         println!("latest:    {} ({})", manifest.version, manifest.url);
-        let bytes = download_and_verify(http_fetch, &manifest, UPDATE_PUBLIC_KEY, &cancel)?;
+        let bytes = download_and_verify(http_fetch, &manifest, UPDATE_PUBLIC_KEYS, &cancel)?;
         println!(
             "artifact:  {} bytes, SHA-256 and Ed25519 signature verified",
             bytes.len()

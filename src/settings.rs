@@ -228,6 +228,8 @@ pub struct SortSettings {
     pub by: SortBy,
     pub ascending: bool,
     pub directories_first: bool,
+    /// Sections the listing is split into; the sort applies within each.
+    pub group: GroupBy,
 }
 
 impl Default for SortSettings {
@@ -236,6 +238,7 @@ impl Default for SortSettings {
             by: SortBy::Name,
             ascending: true,
             directories_first: true,
+            group: GroupBy::None,
         }
     }
 }
@@ -248,6 +251,18 @@ pub enum SortBy {
     Size,
     Modified,
     Kind,
+}
+
+/// What listings are split into sections by ("Group By").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    #[default]
+    None,
+    Name,
+    Modified,
+    Kind,
+    Size,
 }
 
 impl Settings {

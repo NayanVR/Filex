@@ -63,6 +63,18 @@ fn main() -> anyhow::Result<()> {
     // launchd/systemd stop, logout and upgrades all send SIGTERM. Registering
     // a handler also replaces an ignored disposition inherited across exec,
     // which would otherwise leave SIGKILL — and a WAL replay — as the only stop.
+    // The mask is inherited too: the app starts the daemon from a dispatch
+    // worker, and macOS blocks every signal there.
+    // SAFETY: plain libc calls on a local, initialized set. Threads spawned
+    // later inherit this one's mask.
+    #[cfg(unix)]
+    unsafe {
+        let mut stops: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut stops);
+        libc::sigaddset(&mut stops, libc::SIGTERM);
+        libc::sigaddset(&mut stops, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &stops, std::ptr::null_mut());
+    }
     #[cfg(unix)]
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, stop.clone())?;

@@ -1,14 +1,19 @@
-//! Opt-in OS integration: Filex as the default file explorer, and Filex
-//! in place of the system Open/Save dialogs. See
+//! Opt-in OS integration: Filex as the default file explorer, in place of
+//! the system Open/Save dialogs, and on Win+E. See
 //! docs/design-default-explorer.md.
 //!
-//! Each platform module exposes the same four operations; this front end
-//! only routes to it, so the settings UI and the `--register-*` flags
-//! never touch platform code directly.
+//! This front end only routes to the platform module, so the settings UI
+//! and the `--register-*` flags never touch platform code directly.
 
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod linux;
+#[cfg(all(feature = "app", any(target_os = "linux", all(test, unix))))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod linux_service;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -17,6 +22,7 @@ pub mod windows;
 pub struct Status {
     pub default_explorer: bool,
     pub dialogs: bool,
+    pub win_e: bool,
 }
 
 /// Whether this platform can do each integration at all (drives what the
@@ -25,12 +31,26 @@ pub struct Status {
 pub struct Support {
     pub default_explorer: bool,
     pub dialogs: bool,
+    pub win_e: bool,
+}
+
+/// One thing the user can switch on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Integration {
+    /// Folders (and on Windows drives and the File Explorer launcher).
+    DefaultExplorer,
+    /// Other apps' Open/Save dialogs.
+    Dialogs,
+    /// The Win+E shortcut.
+    WinE,
 }
 
 pub fn support() -> Support {
+    let either = cfg!(any(target_os = "windows", target_os = "linux"));
     Support {
-        default_explorer: cfg!(target_os = "windows"),
-        dialogs: cfg!(target_os = "windows"),
+        default_explorer: either,
+        dialogs: either,
+        win_e: cfg!(target_os = "windows"),
     }
 }
 
@@ -39,69 +59,105 @@ pub fn status() -> Status {
     {
         windows::status(&windows::Hive::user_classes())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::Dirs::from_env()
+            .map(|dirs| linux::status(&dirs))
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Status::default()
     }
 }
 
-/// Make folders, drives and the File Explorer launcher open `exe`.
-pub fn register_default(exe: &Path) -> Result<()> {
+/// Switch `which` on, pointing the OS at `exe` and what ships beside it.
+pub fn register(which: Integration, exe: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows::register_default(&windows::Hive::user_classes(), exe)?;
-        windows::notify_associations_changed();
+        let hive = windows::Hive::user_classes();
+        match which {
+            Integration::DefaultExplorer => {
+                windows::register_default(&hive, exe)?;
+                windows::notify_associations_changed();
+                Ok(())
+            }
+            Integration::Dialogs => {
+                windows::register_dialogs(&hive, &exe.with_file_name("filex_dialog_shim.dll"))
+            }
+            Integration::WinE => {
+                windows::register_win_e(&hive, &exe.with_file_name("filex-hotkey.exe"))?;
+                #[cfg(feature = "hotkey")]
+                crate::hotkey::windows::start(exe)?;
+                Ok(())
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dirs = linux::Dirs::from_env()?;
+        match which {
+            Integration::DefaultExplorer => linux::register_default(&dirs, exe)?,
+            Integration::Dialogs => linux::register_dialogs(&dirs, exe)?,
+            Integration::WinE => anyhow::bail!("Win+E is a Windows shortcut"),
+        }
+        linux::reload_session(which == Integration::Dialogs);
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = exe;
-        anyhow::bail!("not supported on this platform yet")
+        anyhow::bail!("{which:?} is not supported on this platform")
     }
 }
 
-pub fn unregister_default() -> Result<()> {
+/// Switch `which` off and put back what was there. Safe when it is not on.
+pub fn unregister(which: Integration) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows::unregister_default(&windows::Hive::user_classes())?;
-        windows::notify_associations_changed();
+        let hive = windows::Hive::user_classes();
+        match which {
+            Integration::DefaultExplorer => {
+                windows::unregister_default(&hive)?;
+                windows::notify_associations_changed();
+                Ok(())
+            }
+            Integration::Dialogs => windows::unregister_dialogs(&hive),
+            Integration::WinE => {
+                windows::unregister_win_e(&hive)?;
+                #[cfg(feature = "hotkey")]
+                crate::hotkey::windows::stop()?;
+                Ok(())
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dirs = linux::Dirs::from_env()?;
+        match which {
+            Integration::DefaultExplorer => linux::unregister_default(&dirs)?,
+            Integration::Dialogs => linux::unregister_dialogs(&dirs)?,
+            Integration::WinE => return Ok(()),
+        }
+        linux::reload_session(which == Integration::Dialogs);
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
+        let _ = which;
         Ok(())
     }
 }
 
-/// Route other apps' Open/Save dialogs through the shim DLL at `shim`.
-pub fn register_dialogs(shim: &Path) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        windows::register_dialogs(&windows::Hive::user_classes(), shim)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = shim;
-        anyhow::bail!("not supported on this platform yet")
-    }
-}
-
-pub fn unregister_dialogs() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        windows::unregister_dialogs(&windows::Hive::user_classes())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(())
-    }
-}
-
-/// The dialog shim that ships next to `exe`.
-pub fn dialog_shim_path(exe: &Path) -> PathBuf {
-    exe.with_file_name(if cfg!(windows) {
-        "filex_dialog_shim.dll"
-    } else {
-        "libfilex_dialog_shim.so"
-    })
+/// Undo everything, even when one part fails: the uninstaller gets one shot.
+/// Reports the first failure.
+pub fn unregister_all() -> Result<()> {
+    [
+        Integration::DefaultExplorer,
+        Integration::Dialogs,
+        Integration::WinE,
+    ]
+    .map(unregister)
+    .into_iter()
+    .collect()
 }

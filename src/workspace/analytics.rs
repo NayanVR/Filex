@@ -46,6 +46,7 @@ pub(super) fn track_launch(
             fa::track(ev::IntegrationStatus {
                 default_explorer: status.default_explorer,
                 dialogs: status.dialogs,
+                win_e: status.win_e,
             });
         });
     }
@@ -178,6 +179,28 @@ pub(super) fn index_transition(
         files_bucket: ev::CountBucket::of(files),
         skipped: current.skipped,
         error: current.error.is_some(),
+        build_ms: known(current.build_ms),
+        index_mb: known(current.index_bytes).map(to_mb),
+    });
+}
+
+/// The daemon reports zero for what it hasn't measured yet.
+fn known(value: u64) -> Option<u64> {
+    (value > 0).then_some(value)
+}
+
+fn to_mb(bytes: u64) -> u64 {
+    bytes / (1024 * 1024)
+}
+
+/// `resource_sample`: the app's memory now and the daemon's last reading.
+pub(super) fn resource_sample(status: &filex::daemon::ipc::Status, roots: usize, tabs: usize) {
+    fa::track(ev::ResourceSample {
+        rss_mb: fa::process_rss_bytes().map(to_mb),
+        daemon_rss_mb: known(status.memory_bytes).map(to_mb),
+        index_mb: known(status.index_bytes).map(to_mb),
+        index_roots: roots,
+        tabs,
     });
 }
 
@@ -409,6 +432,21 @@ impl Workspace {
 mod tests {
     use super::*;
     use filex::diagnostics::analytics::testing::Capture;
+
+    /// The daemon's zeros mean "not measured", which must not read as 0 MB.
+    #[test]
+    fn resource_sample_reports_the_daemon_only_once_measured() {
+        let capture = Capture::start();
+        let mut status = filex::daemon::ipc::Status::default();
+        resource_sample(&status, 1, 2);
+        status.memory_bytes = 57 << 20;
+        status.index_bytes = 14 << 20;
+        resource_sample(&status, 1, 2);
+        let events = capture.events();
+        assert!(events[0].1.get("daemon_rss_mb").is_none_or(|v| v.is_null()));
+        assert_eq!(events[1].1["daemon_rss_mb"], 57);
+        assert_eq!(events[1].1["index_mb"], 14);
+    }
 
     #[test]
     fn text_editing_is_not_a_shortcut() {

@@ -15,8 +15,8 @@ use gpui::{
 
 use filex::drives::{Drive, DriveKind};
 use filex::listing::{
-    Entry, Listing, backfill, display_path, format_modified, format_size, format_timestamp,
-    read_dir_names, read_dir_sorted, sort_needs_metadata,
+    Entry, Groups, Layout, Line, Listing, backfill, display_path, format_modified, format_size,
+    format_timestamp, read_dir_names, read_dir_sorted, sort_needs_metadata,
 };
 use filex::ops::{self, FileOp};
 use filex::recents::Recents;
@@ -39,7 +39,7 @@ pub(crate) use platform::open_with_default_app;
 use platform::{
     AppChoice, OPEN_WITH_OTHER, open_terminal, open_with_app, open_with_choices, open_with_dialog,
 };
-pub use startup::{hand_to_system_explorer, run_shell_command};
+pub use startup::{hand_to_system_explorer, run_desktop_service, run_shell_command};
 use state::*;
 
 actions!(
@@ -534,6 +534,8 @@ struct Workspace {
     /// is in flight, so the previous listing stays on screen.
     listed_dir: PathBuf,
     entries: Vec<Entry>,
+    /// `entries`' "Group By" sections; set wherever `entries` is.
+    groups: Groups,
     /// `entries` are a names-first listing whose size, mtime and hidden
     /// flags are still being backfilled (FIL-25); rows leave those blank.
     meta_pending: bool,
@@ -552,6 +554,8 @@ struct Workspace {
     /// move together.
     preview_motion: ui::motion::Toggle,
     preview_frac: f32,
+    /// The details panel's width while its divider is being dragged.
+    preview_drag: Option<f32>,
     /// The settings page's eased wheel scrolling.
     settings_scroll: ui::motion::SmoothScroll,
     /// The files of the filex drag in progress (refreshed on each drag
@@ -698,9 +702,8 @@ struct Workspace {
     /// reload lists it.
     pending_rename: Option<String>,
     browse_scroll: UniformListScrollHandle,
-    /// Entries per `browse_scroll` row as of the last render: 1 in list
-    /// view, the column count in grid view (whose rows are card strips).
-    browse_cols: usize,
+    /// How entries sit on `browse_scroll` rows as of the last render.
+    browse_layout: Layout,
     results_scroll: UniformListScrollHandle,
     /// Scroll handle for the virtualized Magic plan list.
     magic_scroll: UniformListScrollHandle,
@@ -709,6 +712,9 @@ struct Workspace {
     results_scrollbar: ui::scrollbar::ScrollbarState,
     magic_scrollbar: ui::scrollbar::ScrollbarState,
     thumbnails: thumbnails::Cache,
+    /// Hands decode buffers back to the OS once thumbnails settle; replaced
+    /// (so cancelled) by each decode that finishes.
+    thumbnail_purge: gpui::Task<()>,
     /// Lazily-fetched metadata for the details panel's current item.
     preview_meta: Option<PreviewMeta>,
     /// Lazily attached native full-file viewer (separate from details/thumbnails).
@@ -744,6 +750,8 @@ struct Workspace {
     history_forward: Vec<PathBuf>,
     /// Recently-opened folders/files (local-only usage log).
     recents: Recents,
+    /// Where `recents` is saved; `None` keeps it for the session.
+    recents_file: Option<PathBuf>,
     /// Sidecar tag index: enumeration source for the sidebar TAGS section
     /// and the `tag:` filter, and the store whose path keys our file ops
     /// migrate. Shared into background closures, which persist it.
@@ -784,7 +792,10 @@ mod analytics;
 mod app;
 mod connect;
 mod delete_prompt;
+mod environment;
 mod file_ops;
+#[cfg(test)]
+mod flow_tests;
 mod folder_watch;
 mod input;
 mod integration;
@@ -807,6 +818,8 @@ mod render_menus;
 mod roots;
 mod search;
 mod services;
+#[cfg(target_os = "macos")]
+mod share_macos;
 #[cfg(target_os = "windows")]
 mod shell_windows;
 mod shortcuts;
@@ -832,7 +845,11 @@ impl Workspace {
     }
 
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let cwd = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        Self::with_environment(environment::Environment::from_os(), cx)
+    }
+
+    fn with_environment(env: environment::Environment, cx: &mut Context<Self>) -> Self {
+        let cwd = env.home;
         let search_input = cx.new(SearchInput::new);
         search_input.update(cx, |input, _| input.set_propagate_empty(false));
         let subscription = cx.subscribe(&search_input, |this, _input, event, cx| match event {
@@ -895,7 +912,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let settings = cx.new(SettingsStore::new);
+        let settings = cx.new(|cx| SettingsStore::new(env.settings_file, cx));
         // Settings changes re-derive everything visible that depends on
         // them (the hidden-file filter on the browse list, and the
         // active color theme).
@@ -930,8 +947,10 @@ impl Workspace {
                     this.apply_theme(cx);
                 }
             });
-        let recents = filex::recents::default_recents_file()
-            .map(|file| Recents::load(&file))
+        let recents = env
+            .recents_file
+            .as_deref()
+            .map(Recents::load)
             .unwrap_or_default();
         shortcuts::install(&settings.read(cx).settings().keyboard_shortcuts.clone(), cx);
         let mut this = Self {
@@ -939,6 +958,7 @@ impl Workspace {
             cwd: cwd.clone(),
             listed_dir: PathBuf::new(),
             entries: Vec::new(),
+            groups: Groups::default(),
             meta_pending: false,
             backfill_cancel: Default::default(),
             load_error: None,
@@ -950,6 +970,7 @@ impl Workspace {
             appearance: WindowAppearance::Dark,
             preview_motion: Default::default(),
             preview_frac: 0.,
+            preview_drag: None,
             settings_scroll: Default::default(),
             this_pc_selected: None,
             drag_in_flight: None,
@@ -1020,13 +1041,14 @@ impl Workspace {
             menu_focus_restore: None,
             pending_rename: None,
             browse_scroll: UniformListScrollHandle::new(),
-            browse_cols: 1,
+            browse_layout: Layout::LIST,
             results_scroll: UniformListScrollHandle::new(),
             magic_scroll: UniformListScrollHandle::new(),
             browse_scrollbar: ui::scrollbar::ScrollbarState::new(),
             results_scrollbar: ui::scrollbar::ScrollbarState::new(),
             magic_scrollbar: ui::scrollbar::ScrollbarState::new(),
             thumbnails: thumbnails::Cache::default(),
+            thumbnail_purge: gpui::Task::ready(()),
             preview_meta: None,
             quick_look: None,
             preview_tags: Vec::new(),
@@ -1041,10 +1063,8 @@ impl Workspace {
             history_back: Vec::new(),
             history_forward: Vec::new(),
             recents,
-            tags: std::sync::Arc::new(PlatformTags::load(
-                filex::tags::default_tags_file()
-                    .unwrap_or_else(|| std::env::temp_dir().join("filex").join("tags.json")),
-            )),
+            recents_file: env.recents_file,
+            tags: std::sync::Arc::new(PlatformTags::load(env.tags_file)),
             drives: Vec::new(),
             search_debounce: None,
             search_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1066,7 +1086,9 @@ impl Workspace {
         let picker_process = cx.has_global::<picker::PickerProcess>();
         // Before the first load, so its folder gets watched. The picker
         // too: a file another app saves should appear in the dialog.
-        this.spawn_folder_watch(cx);
+        if env.services {
+            this.spawn_folder_watch(cx);
+        }
         if !picker_process {
             this.load_dir(&cwd, cx);
         }
@@ -1074,6 +1096,9 @@ impl Workspace {
             this.start_onboarding(cx);
         }
         this.refresh_sidebar_tags(cx);
+        if !env.services {
+            return this;
+        }
         this.spawn_service_probe(cx);
         this.spawn_fda_check(cx);
         this.spawn_drive_refresh(cx);

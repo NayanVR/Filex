@@ -110,3 +110,45 @@ fn child_exits_when_the_owner_lifetime_pipe_closes() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Regression: the app starts the daemon from a macOS dispatch worker, which
+/// blocks every signal. The daemon inherited that mask and ignored SIGTERM.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_a_daemon_started_with_signals_blocked() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let index = data.path().join("index");
+    let mut daemon = std::process::Command::new(env!("CARGO_BIN_EXE_filex-indexd"));
+    daemon.arg("--data-dir").arg(&index).arg(&root);
+    daemon
+        .env("HOME", data.path())
+        .env("XDG_DATA_HOME", data.path());
+    // On its own thread, so the mask doesn't outlive the spawn.
+    let mut child = std::thread::spawn(move || {
+        // SAFETY: changes only this thread's mask.
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        }
+        daemon.spawn().unwrap()
+    })
+    .join()
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !index.join("endpoint.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: signals the child just spawned, not yet reaped.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the daemon ignored SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

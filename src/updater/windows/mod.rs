@@ -69,8 +69,14 @@ mod tests {
         fn purge_staging(&self) -> Result<()> {
             Ok(())
         }
-        fn quiesce(&self, session: u32) -> Result<()> {
-            self.quiesced.lock().unwrap().push(session);
+        fn wait_app_closed(&self, _: Duration) -> Result<bool> {
+            Ok(true)
+        }
+        fn restart_helpers(&self) -> Result<()> {
+            Ok(())
+        }
+        fn quiesce(&self, session: Option<u32>) -> Result<()> {
+            self.quiesced.lock().unwrap().extend(session);
             Ok(())
         }
         fn stage(&self, name: &str, _: &[u8]) -> Result<PathBuf> {
@@ -123,7 +129,7 @@ mod tests {
             effects.clone(),
             Config {
                 manifest_url: MANIFEST.into(),
-                public_key,
+                public_keys: vec![public_key],
                 current_version: "1.0.0".into(),
             },
         );

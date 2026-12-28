@@ -131,19 +131,19 @@ fn open_if_matching(pid: u32, expected: &Path) -> Option<FilexProcess> {
         .then_some(process)
 }
 
-/// Wait until no `dir\binary` process remains in `session`, up to `timeout`.
-/// Returns whether they all exited.
-pub fn wait_for_exit_in_session(
+/// Wait until no `dir\binary` process remains in `session` (`None`: in any
+/// session), up to `timeout`. Returns whether they all exited.
+pub fn wait_for_exit(
     dir: &Path,
     binary: &str,
-    session: u32,
+    session: Option<u32>,
     timeout: Duration,
 ) -> Result<bool> {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = find(dir, binary)?
             .into_iter()
-            .filter(|p| p.session == session && !p.has_exited())
+            .filter(|p| session.is_none_or(|s| p.session == s) && !p.has_exited())
             .count();
         if remaining == 0 {
             return Ok(true);
@@ -210,14 +210,17 @@ mod tests {
             .unwrap();
         let session = find(dir.path(), binary).unwrap()[0].session;
         assert!(
-            !wait_for_exit_in_session(dir.path(), binary, session, Duration::from_millis(300))
-                .unwrap()
+            !wait_for_exit(
+                dir.path(),
+                binary,
+                Some(session),
+                Duration::from_millis(300)
+            )
+            .unwrap()
         );
         assert_eq!(terminate_all(dir.path(), binary).unwrap(), 1);
         child.wait().unwrap();
-        assert!(
-            wait_for_exit_in_session(dir.path(), binary, session, Duration::from_secs(1)).unwrap()
-        );
+        assert!(wait_for_exit(dir.path(), binary, None, Duration::from_secs(1)).unwrap());
     }
 
     #[test]

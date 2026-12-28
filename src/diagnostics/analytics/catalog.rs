@@ -235,6 +235,7 @@ labels! {
     pub enum IntegrationKind {
         DefaultExplorer = "default_explorer",
         Dialogs = "dialogs",
+        WinE = "win_e",
     }
 
     /// How a Connect to Server attempt ended.
@@ -269,6 +270,7 @@ labels! {
         SortBy = "sort_by",
         SortAscending = "sort_ascending",
         DirsFirst = "dirs_first",
+        GroupBy = "group_by",
         GridZoom = "grid_zoom",
         PreviewOpen = "preview_open",
         ShowHidden = "show_hidden",
@@ -525,6 +527,8 @@ events! {
         sort_by: &'static str,
         sort_ascending: bool,
         dirs_first: bool,
+        /// none, name, modified, kind, size.
+        group_by: &'static str,
         show_hidden: bool,
         index_system: bool,
         exclude_dev: bool,
@@ -559,9 +563,13 @@ events! {
         dropped: Tally<&'static str>,
     }
 
-    /// UI resource use, every 15 minutes.
+    /// Resource use, every 15 minutes.
     ResourceSample => "resource_sample" {
+        /// The app's own memory.
         rss_mb: Option<u64>,
+        /// The index daemon's, measured after its last build.
+        daemon_rss_mb: Option<u64>,
+        index_mb: Option<u64>,
         index_roots: usize,
         tabs: usize,
     }
@@ -577,6 +585,9 @@ events! {
         skipped: u64,
         /// The daemon reports an error (its text is never sent).
         error: bool,
+        /// How long the last build took, and the index's size on disk.
+        build_ms: Option<u64>,
+        index_mb: Option<u64>,
     }
 
     /// The connection to the index daemon was lost.
@@ -738,6 +749,7 @@ events! {
     IntegrationStatus => "integration_status" {
         default_explorer: bool,
         dialogs: bool,
+        win_e: bool,
     }
 
     /// An OS integration was switched in Settings.

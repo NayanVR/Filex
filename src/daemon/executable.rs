@@ -43,7 +43,11 @@ struct Stamp {
 }
 
 fn stamp() -> Option<Stamp> {
-    let meta = std::fs::metadata(daemon().ok()?).ok()?;
+    stamp_of(&daemon().ok()?)
+}
+
+fn stamp_of(path: &std::path::Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
     Some(Stamp {
         modified: meta.modified().ok(),
         len: meta.len(),
@@ -61,15 +65,42 @@ pub(super) fn note_startup() {
 /// from — an upgrade or rebuild replaced it, so workers it spawns run newer
 /// code than it does. `false` when nothing was recorded.
 pub(super) fn replaced_since_startup() -> bool {
-    match AT_STARTUP.get() {
-        Some(Some(start)) => stamp().as_ref() != Some(start),
-        _ => false,
-    }
+    let start = AT_STARTUP.get().and_then(Option::as_ref);
+    start.is_some_and(|start| replaced(start, stamp().as_ref()))
+}
+
+/// A binary that is gone counts as replaced: an upgrade is under way.
+fn replaced(start: &Stamp, now: Option<&Stamp>) -> bool {
+    now != Some(start)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::beside_or_above;
+    use super::{beside_or_above, replaced, stamp_of};
+    use std::time::{Duration, SystemTime};
+
+    /// FIL-49: a rebuilt, touched or removed binary is a different one.
+    #[test]
+    fn a_rewritten_or_missing_binary_counts_as_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("indexd");
+        std::fs::write(&path, "v1").unwrap();
+        let start = stamp_of(&path).unwrap();
+        assert!(!replaced(&start, stamp_of(&path).as_ref()));
+
+        std::fs::write(&path, "longer").unwrap();
+        assert!(replaced(&start, stamp_of(&path).as_ref()), "length");
+
+        // Same length, later build.
+        std::fs::write(&path, "v2").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(replaced(&start, stamp_of(&path).as_ref()), "mtime");
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(replaced(&start, stamp_of(&path).as_ref()), "removed");
+    }
 
     /// Regression: Rust 1.100 moved test binaries from `target/debug/deps`
     /// to `target/debug/build/<pkg>/<hash>/out`, and the daemon lookup only

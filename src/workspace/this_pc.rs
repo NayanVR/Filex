@@ -26,6 +26,7 @@ impl Workspace {
         self.cwd = filex::drives::this_pc();
         self.listed_dir = self.cwd.clone();
         self.entries.clear();
+        self.groups = Groups::default();
         self.load_error = None;
         self.selection.clear();
         self.renaming = None;

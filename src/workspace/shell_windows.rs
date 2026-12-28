@@ -1,7 +1,8 @@
 //! Windows Shell surfaces the context menu opens: the Properties dialog
 //! and the Share sheet. macOS and Linux equivalents live in
-//! `workspace::platform` (Properties shows Filex's details panel there;
-//! Share is Windows-only for now — see `filex::context_menu::Capabilities`).
+//! `workspace::platform` and `workspace::share_macos` (Properties shows
+//! Filex's details panel there; Linux has no share sheet — see
+//! `filex::context_menu::Capabilities`).
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,9 @@ use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HGDIOBJ};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
     CoInitializeEx, IDataObject,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
@@ -57,6 +61,42 @@ pub(super) fn show_properties(owner: Option<isize>, paths: Vec<PathBuf>) {
             Err(err) => tracing::warn!("properties dialog failed: {err:#}"),
         }
     });
+}
+
+/// Open the Sharing tab of the folder `path`'s Properties, Explorer's "Give
+/// access to". Same threading as [`show_properties`].
+///
+/// `ShowShareFolderUIW` has no import library: Microsoft documents loading
+/// it from ntshrui.dll. It always returns `S_OK`.
+pub(super) fn share_on_network(owner: Option<isize>, path: PathBuf) {
+    std::thread::spawn(move || {
+        // SAFETY: COM is initialized once for this new thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let owner = HWND(owner.unwrap_or_default() as *mut _);
+        match share_on_this_thread(owner, &path) {
+            Ok(()) => pump_while_windows_open(),
+            Err(err) => tracing::warn!("network sharing dialog failed: {err:#}"),
+        }
+    });
+}
+
+fn share_on_this_thread(owner: HWND, path: &Path) -> Result<()> {
+    type ShowShareFolderUi = unsafe extern "system" fn(HWND, PCWSTR) -> windows::core::HRESULT;
+    let plain = HSTRING::from(filex::listing::display_path(path).as_str());
+    // SAFETY: a system DLL loaded from System32 only and never unloaded; the
+    // signature is the documented one, and `plain` outlives the call.
+    unsafe {
+        let dll = LoadLibraryExW(
+            windows::core::w!("ntshrui.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )?;
+        let show = GetProcAddress(dll, windows::core::s!("ShowShareFolderUIW"))
+            .context("ShowShareFolderUIW is missing")?;
+        let show: ShowShareFolderUi = std::mem::transmute(show);
+        show(owner, PCWSTR(plain.as_ptr())).ok()?;
+    }
+    Ok(())
 }
 
 fn properties_on_this_thread(owner: HWND, paths: &[PathBuf]) -> Result<()> {

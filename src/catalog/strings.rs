@@ -10,7 +10,11 @@ use super::storage::{Packed, Reader, Span, Writer};
 use anyhow::{Result, ensure};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    hash::BuildHasher as _,
+    io::{Read, Write},
+};
 
 /// Decoded entries: concatenated bytes and `len + 1` offsets into them.
 #[derive(Default)]
@@ -44,6 +48,63 @@ impl Strings {
     }
     pub fn bytes(&self) -> usize {
         self.text.capacity() + self.offsets.capacity() * 4
+    }
+}
+
+/// Distinct strings numbered in first-seen order, their bytes in one arena:
+/// a build sees millions of names, and a heap string plus map entry for each
+/// was most of its memory (FIL-84).
+pub struct Interner {
+    pub strings: Strings,
+    hasher: std::hash::RandomState,
+    /// Newest ID for each hash; `next` chains the older ones sharing it.
+    heads: HashMap<u64, u32>,
+    next: Vec<u32>,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        Self {
+            strings: Strings {
+                text: Vec::new(),
+                offsets: vec![0],
+            },
+            hasher: Default::default(),
+            heads: HashMap::new(),
+            next: Vec::new(),
+        }
+    }
+}
+
+impl Interner {
+    /// The ID of `bytes`, and whether it is new.
+    pub fn intern(&mut self, bytes: &[u8]) -> Result<(u32, bool)> {
+        let id = u32::try_from(self.next.len())?;
+        let hash = self.hasher.hash_one(bytes);
+        let older = match self.heads.entry(hash) {
+            Entry::Occupied(mut head) => {
+                let newest = *head.get();
+                let mut known = newest;
+                while known != u32::MAX {
+                    if self.strings.get(known as usize) == bytes {
+                        return Ok((known, false));
+                    }
+                    known = self.next[known as usize];
+                }
+                head.insert(id);
+                newest
+            }
+            Entry::Vacant(head) => {
+                head.insert(id);
+                u32::MAX
+            }
+        };
+        let end = self.strings.text.len() + bytes.len();
+        ensure!(end < u32::MAX as usize, "names exceed segment size");
+        self.strings.text.extend_from_slice(bytes);
+        self.strings.offsets.push(end as u32);
+        self.next.push(older);
+        Ok((id, true))
     }
 }
 
@@ -206,6 +267,27 @@ mod tests {
         let decoded = roundtrip(&unsorted, false);
         assert_eq!((0..4).map(|i| decoded.get(i)).collect::<Vec<_>>(), unsorted);
         assert!(roundtrip(&[], true).is_empty());
+    }
+
+    #[test]
+    fn interning_numbers_distinct_strings_in_first_seen_order() {
+        let mut interner = Interner::default();
+        let ids: Vec<_> = [&b"b"[..], b"", b"a", b"b", b""]
+            .iter()
+            .map(|s| interner.intern(s).unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [(0, true), (1, true), (2, true), (0, false), (1, false)]
+        );
+        assert_eq!(interner.strings.get(2), b"a");
+        assert_eq!(interner.strings.len(), 3);
+        // Two strings under one hash stay apart.
+        let hash = interner.hasher.hash_one(&b"c"[..]);
+        interner.heads.insert(hash, 2);
+        assert_eq!(interner.intern(b"c").unwrap(), (3, true));
+        assert_eq!(interner.intern(b"c").unwrap(), (3, false));
+        assert_eq!(interner.next[3], 2);
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl Workspace {
     }
 
     pub(super) fn persist_recents(&self, cx: &Context<Self>) {
-        let Some(file) = filex::recents::default_recents_file() else {
+        let Some(file) = self.recents_file.clone() else {
             return;
         };
         let recents = self.recents.clone();

@@ -36,6 +36,15 @@ pub fn run(browse: Browse) {
         .with_assets(ui::assets::Assets)
         .run(move |cx: &mut App| {
             init_app(cx);
+            #[cfg(target_os = "windows")]
+            std::thread::spawn(|| {
+                let started = std::env::current_exe()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|exe| filex::hotkey::windows::ensure_running(&exe));
+                if let Err(error) = started {
+                    tracing::warn!("the Win+E helper is not running: {error:#}");
+                }
+            });
             // Launches forwarded by later `filex <path>` runs arrive on the
             // single-instance thread; hop them onto the UI thread here.
             let (launch_tx, mut launch_rx) = futures::channel::mpsc::unbounded::<Browse>();
@@ -79,6 +88,9 @@ pub fn run(browse: Browse) {
             })
             .detach();
         });
+    // Windows returns here once every window is gone; macOS never does.
+    #[cfg(all(target_os = "windows", feature = "updater"))]
+    services::install_update_on_exit();
 }
 
 /// App-wide setup shared by the browser and the picker: fonts, a first

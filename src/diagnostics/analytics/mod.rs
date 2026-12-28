@@ -350,14 +350,8 @@ fn feedback_props(message: &str) -> serde_json::Map<String, serde_json::Value> {
 }
 
 /// Resident memory of this process, or `None` if the OS won't say.
-#[cfg(feature = "analytics")]
 pub fn process_rss_bytes() -> Option<u64> {
     memory_stats::memory_stats().map(|stats| stats.physical_mem as u64)
-}
-
-#[cfg(not(feature = "analytics"))]
-pub fn process_rss_bytes() -> Option<u64> {
-    None
 }
 
 #[cfg(test)]

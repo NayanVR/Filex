@@ -47,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc # the dialog shim for 32-bit apps
       - uses: Swatinem/rust-cache@v2
       - name: Install WiX Toolset v3
         run: choco install wixtoolset --no-progress -y
@@ -76,11 +78,93 @@ jobs:
           cargo build --release --locked --no-default-features --bin filex-indexd
           cargo build --release --locked --no-default-features --features updater --bin filex-updater
           cargo build --release --locked --features analytics --bin filex
+          cargo build --release --locked --no-default-features --features hotkey --bin filex-hotkey
           cargo build --release --locked -p filex-dialog-shim
+          cargo build --release --locked -p filex-dialog-shim --target i686-pc-windows-msvc
+          cp target/i686-pc-windows-msvc/release/filex_dialog_shim.dll target/release/filex_dialog_shim32.dll
       - name: Build the MSI
         # The repo is a Cargo workspace (the dialog shim crate), so cargo-wix
         # needs to be told which package's wix/main.wxs to build.
         run: cargo wix --no-build -v --package filex
+      # What every existing user goes through (FIL-6): the previous release,
+      # with an index and the opt-in integrations on, upgraded in place. The
+      # index must survive, the integrations must still point at real files,
+      # and nothing may be registered twice.
+      - name: Upgrade test (previous release, then this MSI over it)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $install = 'C:\Program Files\Filex'
+          $index = "$env:LOCALAPPDATA\filex\index-v2"
+          function Install($path, $log) {
+            $p = Start-Process msiexec -ArgumentList "/i `"$path`" /quiet /norestart /l*v $log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 60; throw "installing $path failed (exit $($p.ExitCode))" }
+          }
+          # Runs the daemon over one small folder until it has published an
+          # index (a new segment, or the kept one) and is still alive.
+          function Index($root) {
+            Remove-Item "$index\endpoint.json" -ErrorAction SilentlyContinue
+            $daemon = Start-Process "$install\filex-indexd.exe" -ArgumentList '--user', "`"$root`"" -PassThru
+            for ($i = 0; $i -lt 60; $i++) {
+              if ($daemon.HasExited) { throw "filex-indexd exited with $($daemon.ExitCode)" }
+              if ((Test-Path "$index\endpoint.json") -and (Get-ChildItem $index -Recurse -Filter *.fx2)) { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($i -eq 60) { Get-ChildItem $index -Recurse; throw "no index was published" }
+            Start-Sleep -Seconds 5
+            if ($daemon.HasExited) { throw "filex-indexd died after publishing" }
+            return $daemon
+          }
+
+          # Not simply "latest": the other jobs may have published this tag.
+          $previous = gh release list --exclude-drafts --exclude-pre-releases --limit 10 --json tagName --jq '.[].tagName' |
+            Where-Object { $_ -ne $env:GITHUB_REF_NAME } | Select-Object -First 1
+          if (-not $previous) { Write-Host 'No previous release; nothing to upgrade from'; exit 0 }
+          gh release download $previous --pattern '*-x64.msi' --dir previous
+          $old = Get-ChildItem previous\*.msi | Select-Object -First 1
+          if (-not $old) { throw "release $previous has no MSI" }
+          $new = Get-ChildItem target\wix\*.msi | Select-Object -First 1
+          Write-Host "Upgrading $previous to $($new.Name)"
+
+          $root = New-Item -ItemType Directory "$env:RUNNER_TEMP\upgrade-root"
+          1..200 | ForEach-Object { New-Item -ItemType File "$root\file-$_.txt" | Out-Null }
+          Install $old.FullName 'previous.log'
+          foreach ($flag in '--register-default', '--register-dialogs') {
+            $p = Start-Process "$install\filex.exe" -ArgumentList $flag -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "previous filex $flag failed (exit $($p.ExitCode))" }
+          }
+          # Upgrade with the daemon running, as it is on a real machine.
+          Index $root | Out-Null
+          Install $new.FullName 'upgrade.log'
+
+          $version = (Get-Item "$install\filex.exe").VersionInfo
+          Write-Host "Installed filex.exe: $version"
+          if (-not (Get-ChildItem $index -Recurse -Filter *.fx2)) { throw "the upgrade removed the index" }
+          Get-Process filex-indexd -ErrorAction SilentlyContinue | Stop-Process -Force
+          $daemon = Index $root
+          Stop-Process $daemon -Force
+
+          $products = @(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+            Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Filex' })
+          if ($products.Count -ne 1) { throw "expected one installed Filex, found $($products.Count)" }
+          $services = @(Get-Service filex* | ForEach-Object Name)
+          if (($services -join ',') -ne 'filex-updater') { throw "unexpected services: $services" }
+          $startup = foreach ($key in 'HKCU:', 'HKLM:') {
+            $run = Get-Item "$key\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+            if ($run) { $run.Property | Where-Object { $run.GetValue($_) -match 'filex' } }
+          }
+          if ($startup) { throw "the upgrade added start-up entries: $startup" }
+          $command = (Get-ItemProperty 'HKCU:\Software\Classes\Directory\shell\filex\command').'(default)'
+          if ($command -notlike "*$install\filex.exe*") { throw "the folder verb was lost: '$command'" }
+
+          $p = Start-Process msiexec -ArgumentList "/x `"$($new.FullName)`" /quiet /norestart /l*v upgraded-uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content upgraded-uninstall.log -Tail 60; throw "uninstall failed (exit $($p.ExitCode))" }
+          Remove-Item $index -Recurse -Force
+          Write-Host 'Upgrade test passed'
+          exit 0
       # Install/uninstall smoke test of the exact MSI about to ship, before
       # it is signed or published: binaries land, the update service
       # registers demand-start and boots, Settings > Integration
@@ -104,6 +188,19 @@ jobs:
           if (-not (Test-Path "C:\Program Files\Filex\filex.exe")) { throw "UI was not installed" }
           if (-not (Test-Path "C:\Program Files\Filex\filex-updater.exe")) { throw "filex-updater.exe not installed" }
           if (-not (Test-Path "C:\Program Files\Filex\filex_dialog_shim.dll")) { throw "filex_dialog_shim.dll not installed" }
+          # The 32-bit shim must load, with its COM export under the plain
+          # name, in a 32-bit process.
+          $probe = @'
+          Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr LoadLibrary(string p); [DllImport("kernel32", CharSet=CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr m, string n);'
+          if ([IntPtr]::Size -ne 4) { exit 2 }
+          $m = [Win32.Native]::LoadLibrary('C:\Program Files\Filex\filex_dialog_shim32.dll')
+          if ($m -eq [IntPtr]::Zero) { exit 3 }
+          if ([Win32.Native]::GetProcAddress($m, 'DllGetClassObject') -eq [IntPtr]::Zero) { exit 4 }
+          exit 0
+          '@
+          Set-Content probe32.ps1 $probe
+          & "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File probe32.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the 32-bit dialog shim is unusable (probe exit $LASTEXITCODE)" }
           # The update service: demand start, LocalSystem.
           $qc = (sc.exe qc filex-updater) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "filex-updater service not registered:`n$qc" }
@@ -125,10 +222,10 @@ jobs:
           # unattended FILEX_CRASH_REPORTS=0 opts out (checked below).
           $crash = (Get-ItemProperty "HKLM:\Software\Filex").CrashReports
           if ($crash -ne 1) { throw "CrashReports should default to 1, got '$crash'" }
-          # Settings > Integration, both switches on, as this user. Uninstall
+          # Settings > Integration, every switch on, as this user. Uninstall
           # must undo them so folders and file dialogs never point at
           # deleted files (docs/design-default-explorer.md).
-          foreach ($flag in '--register-default', '--register-dialogs') {
+          foreach ($flag in '--register-default', '--register-dialogs', '--register-win-e') {
             $p = Start-Process "C:\Program Files\Filex\filex.exe" -ArgumentList $flag -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "filex $flag failed (exit $($p.ExitCode))" }
           }
@@ -136,11 +233,20 @@ jobs:
           if ($verb -ne 'filex') { throw "Directory default verb should be filex, got '$verb'" }
           $openDialog = 'HKCU:\Software\Classes\CLSID\{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}\InprocServer32'
           if (-not (Test-Path $openDialog)) { throw "dialog shim was not registered" }
+          $openDialog32 = $openDialog.Replace('\CLSID\', '\WOW6432Node\CLSID\')
+          if (-not (Test-Path $openDialog32)) { throw "32-bit dialog shim was not registered" }
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Get-ItemProperty $run).FilexHotkey) { throw "the Win+E helper has no start-up entry" }
+          Start-Sleep -Seconds 2
+          if (-not (Get-Process filex-hotkey -ErrorAction SilentlyContinue)) { throw "the Win+E helper is not running" }
           Write-Host "Uninstalling"
           $p = Start-Process msiexec -ArgumentList "/x `"$($msi.FullName)`" /quiet /norestart /l*v uninstall.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "uninstall failed (exit $($p.ExitCode))" }
           if (Test-Path "HKCU:\Software\Classes\Directory\shell\filex") { throw "uninstall left the folder verb registered" }
           if (Test-Path $openDialog) { throw "uninstall left the dialog shim registered" }
+          if (Test-Path $openDialog32) { throw "uninstall left the 32-bit dialog shim registered" }
+          if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).FilexHotkey) { throw "uninstall left the Win+E start-up entry" }
+          if (Get-Process filex-hotkey -ErrorAction SilentlyContinue) { throw "uninstall left the Win+E helper running" }
           $verb = (Get-ItemProperty "HKCU:\Software\Classes\Directory\shell" -ErrorAction SilentlyContinue).'(default)'
           if ($verb -eq 'filex') { throw "uninstall left filex as the Directory default verb" }
           $p = Start-Process msiexec -ArgumentList "/i `"$($msi.FullName)`" /quiet /norestart FILEX_CRASH_REPORTS=0 /l*v optout.log" -Wait -PassThru
@@ -228,8 +334,8 @@ jobs:
             filex-linux.json
 
   # --- macOS: ad-hoc-signed .app in a tarball (Homebrew cask) -----------
-  # NOTE: builds for the runner's arch only (arm64 on macos-14+). Intel
-  # Macs would need a separate x86_64 / universal build — deferred.
+  # One universal bundle (arm64 + x86_64), so the cask and the update
+  # manifest stay a single download for every Mac.
   macos:
     name: macos (app tarball)
     runs-on: macos-latest
@@ -240,14 +346,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Build release
         env:
           FILEX_POSTHOG_KEY: ${{ secrets.FILEX_POSTHOG_KEY }}
           FILEX_POSTHOG_HOST: ${{ vars.FILEX_POSTHOG_HOST }}
         run: |
-          cargo build --release --locked --no-default-features --bin filex-indexd
-          cargo build --release --locked --features analytics --bin filex
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target" --no-default-features --bin filex-indexd
+            cargo build --release --locked --target "$target" --features analytics --bin filex
+          done
       - name: Build filex-sign
         run: cargo build --release --locked --no-default-features --bin filex-sign
       - name: Bundle .app, ad-hoc sign, package + sign
@@ -259,8 +370,11 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           APP="Filex.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/release/filex "$APP/Contents/MacOS/filex"
-          cp target/release/filex-indexd "$APP/Contents/MacOS/filex-indexd"
+          for bin in filex filex-indexd; do
+            lipo -create -output "$APP/Contents/MacOS/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" \
+              "target/x86_64-apple-darwin/release/$bin"
+          done
           cp assets/branding/filex.icns "$APP/Contents/Resources/filex.icns"
           cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>

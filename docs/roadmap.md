@@ -249,19 +249,28 @@ comes from `filex::context_menu` — pure, GPUI-free, unit-tested — and
   revisit with Finder's Get Info (AppleScript/`NSWorkspace`) and a
   freedesktop `FileManager1` call if users want the native sheet. Share
   is the WinRT share sheet (`IDataTransferManagerInterop`; files only,
-  `StorageFile`s resolved on a worker thread behind a deferral); hidden
-  on Linux (no standard sheet) and on macOS until `NSSharingServicePicker`
-  is wired. Open in Terminal: `wt -d`, else a PowerShell console;
+  `StorageFile`s resolved on a worker thread behind a deferral); on
+  macOS it is `NSSharingServicePicker` (AirDrop, Mail, Messages…); hidden on
+  Linux (no standard sheet). Open in Terminal: `wt -d`, else a PowerShell console;
   Terminal.app; `$TERMINAL`, `x-terminal-emulator`, then common emulators
   started in the folder. Compress to ZIP is cross-platform (`zip` crate,
   Deflate via the existing `flate2` backend): a cancellable job named
   after the right-clicked item, never leaving a partial archive.
 - *Undo:* New Folder and Compress record `AppliedOp::Created`; undo moves
   the item to the trash (it may have gained contents since).
+- *Group By (FIL-42):* None, Name, Date Modified, Type or Size, saved with
+  the sort. Sections come first in the sort order, so each is one contiguous
+  run (`listing/group.rs`) and the list and grid stay virtualized. A
+  section's order flips only when the sort uses the same key.
 - *Left out on purpose:* shell-extension entries (Open with Code, Ask
   Copilot, Edit in Notepad, Show more options, Send to My Phone) per the
-  standalone-app rule; "Group by ›" needs list grouping first (FIL-42);
-  "Share with ›" is Explorer/OneDrive access management (FIL-43).
+  standalone-app rule.
+- *Share on Network… (FIL-43):* on a folder, opens the OS's own sharing
+  settings: the folder's Sharing tab on Windows (`ShowShareFolderUIW`), System
+  Settings › Sharing on macOS (no per-folder API without an administrator).
+  Hidden on Linux, where desktops have no common one. Filex never sets
+  permissions itself. OneDrive's "specific people" sharing is left out: it is
+  only reachable as a shell extension.
 
 ## Phase 2b — Finish the Windows story (parallel track; needs Windows hardware or CI-driven iteration)
 

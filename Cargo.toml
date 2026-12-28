@@ -23,7 +23,7 @@ index-v2-lab = []
 app = [
   "dep:gpui", "dep:gpui_platform", "dep:futures", "dep:image", "dep:resvg", "dep:ureq",
   "dep:objc2", "dep:objc2-app-kit", "dep:objc2-quick-look-ui",
-  "dep:raw-window-handle", "dep:windows-core", "updater",
+  "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey",
   "windows/Win32_Graphics_Gdi", "windows/Win32_System_Com",
   "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Ole",
   "windows/Win32_System_JobObjects", "windows/Win32_System_SystemServices",
@@ -48,6 +48,12 @@ updater = [
   "windows/Win32_System_RemoteDesktop", "windows/Win32_System_Services",
   "windows/Win32_System_Threading",
 ]
+# The Win+E helper (`filex-hotkey`, Windows): a keyboard hook in its own
+# process. See docs/design-default-explorer.md.
+hotkey = [
+  "windows/Win32_System_LibraryLoader", "windows/Win32_System_Threading",
+  "windows/Win32_UI_Input_KeyboardAndMouse", "windows/Win32_UI_WindowsAndMessaging",
+]
 # Analytics: PostHog product analytics + error tracking, UI process only.
 # This is the *only* telemetry transport. It is a *build-time* gate, not a
 # consent gate: the filex-indexd daemon and the updater service must never
@@ -59,7 +65,7 @@ updater = [
 # invariant: event properties are typed (numbers, bools, static labels),
 # error text is scrubbed, nothing sends without consent + a CI-provided key.
 # See docs/design-telemetry.md.
-analytics = ["dep:ureq", "dep:memory-stats"]
+analytics = ["dep:ureq"]
 
 [[bin]]
 name = "filex"
@@ -99,6 +105,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
 tracing-appender = "0.2"
+# Reads a bridged `log` record's own target and line (GPUI logs through `log`).
+tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = { version = "0.3.32", optional = true }
 # Zed's GPUI (github.com/zed-industries/gpui). Pre-1.0: keep exact pins and
@@ -112,7 +120,7 @@ resvg = { version = "0.45.1", default-features = false, optional = true }
 ureq = { version = "2.10", optional = true }
 # Cross-platform resident-set-size query for the memory measurement
 # (analytics feature only); tiny, no transitive deps beyond the OS.
-memory-stats = { version = "1.2", optional = true }
+memory-stats = "1.2"
 memchr = "2.8.3"
 # Binary property-list codec for the macOS Finder tag xattr
 # (`_kMDItemUserTags`). Kept portable (not macOS-gated) so the encode/
@@ -135,6 +143,12 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 name = "filex-updater"
 path = "src/bin/filex-updater.rs"
 required-features = ["updater"]
+
+# The opt-in Win+E helper. Prints an error and exits off Windows.
+[[bin]]
+name = "filex-hotkey"
+path = "src/bin/filex-hotkey.rs"
+required-features = ["hotkey"]
 
 [[bin]]
 name = "filex-index-lab"
@@ -177,6 +191,7 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 # Protocol cross-check: the shim's request JSON must parse as a PickRequest.
 filex-dialog-shim = { path = "crates/filex-dialog-shim" }
 tempfile = "3.27.0"
+log = "0.4"
 
 [build-dependencies]
 winresource = "0.1.31"
@@ -188,7 +203,7 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native Quick Look viewer; never linked into the index daemon.
 objc2 = { version = "0.6.4", optional = true }
-objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSSharingService", "NSWorkspace"] }
 objc2-quick-look-ui = { version = "0.3.2", optional = true, default-features = false, features = ["std", "objc2-app-kit", "QLPreviewPanel", "QLPreviewItem"] }
 raw-window-handle = { version = "0.6", optional = true }
 # Delete-to-trash: NSFileManager reports where the item landed, which
@@ -209,6 +224,13 @@ libc = "0.2"
 libc = "0.2"
 # Freedesktop trash with list/restore (undo) via os_limited.
 trash = "5.2.6"
+# "Show in folder" and the Open/Save portal backend (shell_integration).
+# Keep to the major version GPUI's Linux platform already links.
+zbus = { version = "5.17", optional = true }
+
+# The Linux D-Bus service's tests run on macOS too.
+[target.'cfg(unix)'.dev-dependencies]
+zbus = { version = "5.17", features = ["p2p"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = { version = "0.62", optional = true }

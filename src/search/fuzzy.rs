@@ -28,7 +28,10 @@ impl FuzzyIndex {
         Ok(())
     }
 
-    pub fn build<'a>(names: impl Iterator<Item = (u32, &'a str, &'a [usize])>) -> Result<Self> {
+    /// From each name's ID, folded text and ascending word-start offsets.
+    pub fn build<'a, B: Iterator<Item = usize>>(
+        names: impl Iterator<Item = (u32, &'a str, B)>,
+    ) -> Result<Self> {
         // Keys are admitted in first-seen order until MAX_KEYS, so the
         // order below (acronym, then per word: the word and its deletes in
         // sorted order) decides which keys a large disk keeps. Lookups go
@@ -52,9 +55,8 @@ impl FuzzyIndex {
             key.push_str("a:");
             key.extend(
                 boundaries
-                    .iter()
-                    .filter(|&&p| p < stem)
-                    .filter_map(|&p| name.get(p..)?.chars().next())
+                    .filter(|&p| p < stem)
+                    .filter_map(|p| name.get(p..)?.chars().next())
                     .filter(|c| c.is_alphanumeric())
                     .take(12),
             );
@@ -217,7 +219,7 @@ mod tests {
             names
                 .iter()
                 .enumerate()
-                .map(|(id, (name, starts))| (id as u32, *name, *starts)),
+                .map(|(id, (name, starts))| (id as u32, *name, starts.iter().copied())),
         )
         .unwrap()
     }

@@ -11,7 +11,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
+use windows::Win32::System::RemoteDesktop::{
+    WTS_SESSION_INFOW, WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
+    WTSQueryUserToken,
+};
 use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -27,6 +30,25 @@ fn command_line(exe: &Path) -> Vec<u16> {
     quoted.push(exe.as_os_str());
     quoted.push("\"");
     wide(&quoted)
+}
+
+/// Every session somebody may be signed in to, locked and switched-away ones
+/// included. Session 0 holds services only.
+pub fn signed_in() -> Result<Vec<u32>> {
+    let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+    let mut count = 0;
+    // SAFETY: out-parameters for an array WTS allocates; freed below.
+    unsafe { WTSEnumerateSessionsW(None, 0, 1, &mut info, &mut count) }
+        .context("listing sessions")?;
+    // SAFETY: on success `info` points at `count` entries.
+    let sessions = unsafe { std::slice::from_raw_parts(info, count as usize) }
+        .iter()
+        .filter(|s| s.SessionId != 0 && (s.State == WTSActive || s.State == WTSDisconnected))
+        .map(|s| s.SessionId)
+        .collect();
+    // SAFETY: the array WTS allocated.
+    unsafe { WTSFreeMemory(info.cast()) };
+    Ok(sessions)
 }
 
 /// Start `exe` in `session` as that session's user, on the interactive

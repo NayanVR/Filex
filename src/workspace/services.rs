@@ -5,8 +5,7 @@ use super::*;
 use std::time::Duration;
 
 impl Workspace {
-    /// Sample UI resident memory on a slow timer (`resource_sample`). The UI
-    /// owns zero catalog bytes, and daemon resources are separate. Only
+    /// Sample resident memory on a slow timer (`resource_sample`). Only
     /// spawned when analytics is on. The RSS query is a cheap OS call.
     pub(super) fn spawn_resource_sampling(&self, cx: &mut Context<Self>) {
         if !fa::is_enabled() {
@@ -17,16 +16,16 @@ impl Workspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(15 * 60))
                     .await;
-                let Ok((roots, tabs)) =
-                    this.update(cx, |this, _| (this.roots.len(), this.tabs.len()))
-                else {
-                    break;
-                };
-                fa::track(ev::ResourceSample {
-                    rss_mb: fa::process_rss_bytes().map(|b| b / (1024 * 1024)),
-                    index_roots: roots,
-                    tabs,
+                let sampled = this.update(cx, |this, _| {
+                    analytics::resource_sample(
+                        &this.daemon_status,
+                        this.roots.len(),
+                        this.tabs.len(),
+                    );
                 });
+                if sampled.is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -121,6 +120,10 @@ impl Workspace {
                 let alive = this
                     .update(cx, |this, cx| {
                         this.update_status = filex::updater::ui_status(&phase);
+                        INSTALL_ON_EXIT.store(
+                            matches!(phase, Phase::Ready { .. }),
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         if failed_apply {
                             this.notice = Some("The update couldn't be installed".into());
                         }
@@ -243,6 +246,9 @@ impl Workspace {
             stage: ev::UpdateStage::Dismissed,
         });
         self.update_status = filex::update::UpdateStatus::Idle;
+        // Dismissed is a "not now": don't install it behind the user's back.
+        #[cfg(all(target_os = "windows", feature = "updater"))]
+        INSTALL_ON_EXIT.store(false, std::sync::atomic::Ordering::Relaxed);
         cx.notify();
     }
 
@@ -554,5 +560,24 @@ mod tests {
         assert!(needs_repaint(false, &idle, true, &idle)); // connected
         assert!(needs_repaint(true, &idle, false, &down)); // dropped
         assert!(!needs_repaint(false, &down, false, &down)); // still down
+    }
+}
+
+/// A verified update is waiting, so the exit that is coming may install it.
+#[cfg(all(target_os = "windows", feature = "updater"))]
+static INSTALL_ON_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called as the process ends, its windows gone: have the update service
+/// install a ready update while Filex is closed (FIL-32). The service waits
+/// for this process, and any other session's Filex, to be gone first.
+#[cfg(all(target_os = "windows", feature = "updater"))]
+pub(super) fn install_update_on_exit() {
+    if !INSTALL_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    use filex::updater::{protocol::Command, windows::client};
+    match client::phase(Command::ApplyOnExit) {
+        Ok(phase) => tracing::info!("update handed over at exit ({phase:?})"),
+        Err(error) => tracing::warn!("the update stays for next time: {error}"),
     }
 }

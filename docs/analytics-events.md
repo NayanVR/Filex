@@ -32,6 +32,7 @@ Settings at launch: which defaults people keep. Lists are counts.
 | `sort_by` | id | name, size, modified, kind. |
 | `sort_ascending` | bool |  |
 | `dirs_first` | bool |  |
+| `group_by` | id | none, name, modified, kind, size. |
 | `show_hidden` | bool |  |
 | `index_system` | bool |  |
 | `exclude_dev` | bool |  |
@@ -70,11 +71,13 @@ Every 30 minutes of a running session. Built by the pipeline.
 
 ## `resource_sample`
 
-UI resource use, every 15 minutes.
+Resource use, every 15 minutes.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `rss_mb` | int? |  |
+| `rss_mb` | int? | The app's own memory. |
+| `daemon_rss_mb` | int? | The index daemon's, measured after its last build. |
+| `index_mb` | int? |  |
 | `index_roots` | int |  |
 | `tabs` | int |  |
 
@@ -91,6 +94,8 @@ The index daemon's state, on its first answer and after each build.
 | `files_bucket` | 0 \| 1 \| 2-5 \| 6-20 \| 21-100 \| 101-1k \| 1k-10k \| 10k-100k \| 100k+ |  |
 | `skipped` | int | Entries the walk couldn't read (usually permissions). |
 | `error` | bool | The daemon reports an error (its text is never sent). |
+| `build_ms` | int? | How long the last build took, and the index's size on disk. |
+| `index_mb` | int? |  |
 
 ## `index_unavailable`
 
@@ -282,6 +287,7 @@ Which opt-in OS integrations are on, at launch (only on platforms that offer the
 |---|---|---|
 | `default_explorer` | bool |  |
 | `dialogs` | bool |  |
+| `win_e` | bool |  |
 
 ## `integration_changed`
 
@@ -289,7 +295,7 @@ An OS integration was switched in Settings.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `integration` | default_explorer \| dialogs |  |
+| `integration` | default_explorer \| dialogs \| win_e |  |
 | `on` | bool |  |
 | `ok` | bool |  |
 
@@ -325,7 +331,7 @@ A setting changed.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
+| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| group_by \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
 | `value` | id \| bool \| int (list length) |  |
 
 ## `onboarding_step`

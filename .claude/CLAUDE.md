@@ -19,7 +19,7 @@ A native, cross-platform (Windows/macOS/Linux) file explorer replacement built i
 ## Architecture (orient here first)
 One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `lib.rs` exposes GUI-free logic for tests/benches; UI-only modules hang off `main.rs`.
 
-- **Binaries:** `filex` (GPUI UI), `filex-indexd` (per-user index daemon), `filex-updater` (Windows demand-start service that installs updates silently, `docs/design-updater.md`), `filex-sign`, `filex-index-lab` (benchmarks only).
+- **Binaries:** `filex` (GPUI UI), `filex-indexd` (per-user index daemon), `filex-updater` (Windows demand-start service that installs updates silently, `docs/design-updater.md`), `filex-hotkey` (Windows Win+E helper, opt-in, `docs/design-default-explorer.md`), `filex-sign`, `filex-index-lab` (benchmarks only).
 - **Features:** `app` = GPUI and everything UI. `--no-default-features` builds the index library + daemon headless. `analytics` = PostHog transport (error tracking + product analytics, `docs/design-telemetry.md`), UI only; the daemon must never link a telemetry transport. Every event is a typed struct in `src/diagnostics/analytics/catalog.rs` (the only thing `track` accepts); after changing it run `FILEX_BLESS=1 cargo test --lib catalog_doc_is_current` to regenerate `docs/analytics-events.md`. Never add a `Field` impl for `String`/paths or another way to send runtime text. `index-v2-lab` = measurements, never shipped.
 - **UI process:**
   - `workspace/` is the `Workspace` root view; its `impl` is split by concern (`navigation`, `search`, `file_ops`, `tabs`, `menus`, `shortcuts`, `render*`, `services`, `magic`, `picker`, …).
@@ -30,6 +30,7 @@ One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `
 - **Index daemon (index v2, `docs/design-index-v2.md`; §19 is what shipped):**
   - Watchers and UI hints feed a single writer: WAL, then overlay, then a published epoch (`daemon/writer.rs`).
   - Immutable mmapped `.fx2` segments are built in a disposable worker process (`daemon/builder.rs`), and the writer publishes them by swapping the manifest.
+  - `daemon/source.rs` is the index-source trait: enumeration and live changes. The walk + `notify` is the only implementation; every source must pass its contract tests (`sources()`).
   - `catalog/` holds the columnar store, deduplicated names, and WAL. Paths are rebuilt from parent links, never stored.
   - `search/` holds the planner, FM-index + wavelet top-K, and `filter`/`phrases`.
   - `daemon/ipc.rs` is authenticated loopback. Interactive search is bounded and paged by epoch; Magic uses a separate exhaustive stream.
@@ -37,7 +38,7 @@ One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `
 
 ## Per-OS indexing approach (don't conflate these)
 - **Shipped (all OSes):** the per-user daemon bootstraps with the read-only `ingest` walk and keeps up through `notify`-based watchers. Linux adds one inotify watch per directory itself so excluded areas are never walked; macOS (FSEvents) and Windows (ReadDirectoryChangesW) watch subtrees natively and filter. Startup and watcher overflow **reconcile** the roots; there is no journal-exact replay yet.
-- **Windows fast path (committed, not built):** MFT enumeration (`FSCTL_ENUM_USN_DATA`) + USN Journal, via a *separate privileged helper service* feeding the per-user daemon. The daemon itself stays unelevated (decision 2026-10-14, `docs/design-updater.md`). Prerequisite: FIL-33, which puts enumeration/watching behind an index-source trait. Any code touching it needs elevation, so surface that to the user clearly.
+- **Windows fast path (committed, not built):** MFT enumeration (`FSCTL_ENUM_USN_DATA`) + USN Journal, via a *separate privileged helper service* feeding the per-user daemon. The daemon itself stays unelevated (decision 2026-10-14, `docs/design-updater.md`). It would be a second `IndexSource` (`daemon/source.rs`). Any code touching it needs elevation, so surface that to the user clearly.
 - **macOS:** Full Disk Access (TCC) governs what the walk can see; surface it rather than failing silently.
 - `docs/indexing-architecture.md` is the historical v1 design (in-UI index, USN tiers, fanotify). It does not describe the shipped runtime.
 
@@ -58,10 +59,10 @@ One crate (+ `crates/filex-dialog-shim`, the Windows Open/Save dialog cdylib). `
 
 ## Testing
 - Every new module (especially anything under `daemon`, `catalog`, `search`, `ingest`) ships with unit tests alongside the code, not as an afterthought at the end of a session.
-- Use GPUI's `#[gpui::test]` macro and `TestAppContext` for anything that touches GPUI's entity/window/view system — don't try to test UI logic by instantiating a real window.
+- Use GPUI's `#[gpui::test]` macro and `TestAppContext` for anything that touches GPUI's entity/window/view system — don't try to test UI logic by instantiating a real window. `workspace/flow_tests.rs` opens a whole `Workspace` on a temp folder (`open(&home, cx)`, no services); add end-to-end flows there.
 - Pure logic (catalog/segment formats, WAL recovery, search planning and ranking, filters/phrases, Magic parsing, file ops) is tested with plain `#[test]` and no GPUI dependency — keep business logic decoupled from the UI framework specifically so it's easy to test in isolation.
 - Platform watcher/enumeration code is hard to unit test against a real filesystem — prefer fixture data (`tests/fixtures`, synthetic event streams) so tests run in CI without raw disk access or elevation.
-- When the index-source trait lands (FIL-33), write one behavioral suite that runs against every source implementation so platforms are held to the same contract.
+- Any new `IndexSource` goes into `sources()` in `daemon/source.rs`, so its contract tests hold every implementation to the same behaviour.
 - Regression tests are mandatory for any bug fix — if something broke, add a test that would have caught it before merging the fix.
 - Performance-sensitive paths have `criterion` benches in `benches/` (search, segment, filter, listing, magic, tags, thumbnails). Add or extend one when you touch such a path, since a passing test doesn't tell you if something got slower.
 - Don't let test coverage lag behind feature work across sessions — if a session adds indexing or search logic without tests, treat that as incomplete, not done.

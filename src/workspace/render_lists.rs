@@ -184,6 +184,7 @@ impl Workspace {
                     state.layout.lines.len(),
                     cx.processor(|this, range: Range<usize>, _window, cx| {
                         let theme = *cx.theme();
+                        let now = std::time::SystemTime::now();
                         // Pictures get their thumbnail (lazy, like the file
                         // list): approving the deletion of 80 screenshots by
                         // file name alone is guesswork. Drawn first, since
@@ -347,10 +348,7 @@ impl Workspace {
                                         .and_then(|op| state.meta.get(op.source()))
                                         .map(|&(size, modified)| {
                                             (
-                                                SharedString::from(format_modified(
-                                                    modified,
-                                                    std::time::SystemTime::now(),
-                                                )),
+                                                SharedString::from(format_modified(modified, now)),
                                                 SharedString::from(format_size(size)),
                                             )
                                         });
@@ -687,7 +685,7 @@ impl Workspace {
         // The panel's *current* width, so columns reflow in step with its
         // slide rather than jumping at the start or end of it.
         let preview_w = ui::details::fitted_width(
-            settings.preview_width,
+            self.preview_drag.unwrap_or(settings.preview_width),
             f32::from(window.viewport_size().width) - ui::sidebar::SIDEBAR_WIDTH,
         ) * self.preview_frac;
         // Approximate content width: the window minus the sidebar, the
@@ -700,9 +698,10 @@ impl Workspace {
             - ui::scrollbar::GUTTER)
             .max(cell);
         let cols = ui::grid::columns_for(content_w, cell);
-        self.browse_cols = cols;
+        let layout = Layout::grid(cols);
+        self.browse_layout = layout;
         let column_width = ui::grid::column_width(content_w, cols);
-        let rows = self.entries.len().div_ceil(cols);
+        let rows = self.groups.rows(layout);
         uniform_list(
             "grid",
             rows,
@@ -712,11 +711,14 @@ impl Workspace {
                 // as Finder does, rather than greying it like lost focus.
                 let focused = this.focus_handle.is_focused(window) || this.context_menu.is_some();
                 range
-                    .map(|row| {
-                        let start = row * cols;
-                        let end = (start + cols).min(this.entries.len());
+                    .filter_map(|row| {
+                        let Some(Line::Entries(entries, heading)) = this.groups.line(row, layout)
+                        else {
+                            return None;
+                        };
+                        let heading = heading.map(|label| SharedString::from(label.to_owned()));
                         let mut strip = ui::grid::grid_row(size);
-                        for ix in start..end {
+                        for ix in entries {
                             strip = strip.child(this.render_card(
                                 ix,
                                 size,
@@ -726,7 +728,23 @@ impl Workspace {
                                 cx,
                             ));
                         }
-                        strip
+                        if !this.groups.is_grouped() {
+                            return Some(strip);
+                        }
+                        // ponytail: uniform_list rows share one height, so
+                        // every strip carries the heading band, not just a
+                        // section's first. Needs gpui's variable-height
+                        // `list` to tighten.
+                        Some(
+                            div()
+                                .w_full()
+                                .child(ui::list_row::group_heading(
+                                    &theme,
+                                    ui::grid::HEADING_HEIGHT,
+                                    heading.unwrap_or_default(),
+                                ))
+                                .child(strip),
+                        )
                     })
                     .collect()
             }),
@@ -817,14 +835,25 @@ impl Workspace {
     pub(super) fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         uniform_list(
             "entries",
-            self.entries.len(),
+            self.groups.rows(Layout::LIST),
             cx.processor(|this, range: Range<usize>, window, cx| {
                 let theme = *cx.theme();
+                // One clock read per frame, not per row (FIL-15).
+                let now = std::time::SystemTime::now();
                 // An open context menu is about the selection: keep it lit,
                 // as Finder does, rather than greying it like lost focus.
                 let focused = this.focus_handle.is_focused(window) || this.context_menu.is_some();
                 range
-                    .filter_map(|ix| {
+                    .filter_map(|row| {
+                        let ix = match this.groups.line(row, Layout::LIST)? {
+                            Line::Heading(label) => {
+                                let label = SharedString::from(label.to_owned());
+                                let row =
+                                    ui::list_row::group_heading(&theme, theme.row_height, label);
+                                return Some(row.into_any_element());
+                            }
+                            Line::Entries(entries, _) => entries.start,
+                        };
                         // Copy row data out first: the icon cell needs &mut self (it may
                         // schedule a thumbnail decode) while `entry` borrows self.
                         let entry = this.entries.get(ix)?;
@@ -882,7 +911,7 @@ impl Workspace {
                                 if pending {
                                     String::new()
                                 } else {
-                                    format_modified(modified, std::time::SystemTime::now())
+                                    format_modified(modified, now)
                                 },
                             ))
                             .child(ui::list_row::detail_cell(
@@ -921,7 +950,7 @@ impl Workspace {
                         let row = row.when(is_dir, |row| {
                             this.folder_drop_target(row, path.clone(), theme, cx)
                         });
-                        Some(row)
+                        Some(row.into_any_element())
                     })
                     .collect()
             }),
@@ -949,6 +978,8 @@ impl Workspace {
             self.results.len(),
             cx.processor(|this, range: Range<usize>, window, cx| {
                 let theme = *cx.theme();
+                // One clock read per frame, not per row (FIL-15).
+                let now = std::time::SystemTime::now();
                 // The plain words of the query, to light up in each name.
                 let words: Vec<String> = this
                     .query
@@ -994,9 +1025,7 @@ impl Workspace {
                                 &theme,
                                 ui::list_row::MODIFIED_COL_WIDTH,
                                 facts
-                                    .map(|(_, modified)| {
-                                        format_modified(modified, std::time::SystemTime::now())
-                                    })
+                                    .map(|(_, modified)| format_modified(modified, now))
                                     .unwrap_or_default(),
                             ))
                             .child(ui::list_row::detail_cell(

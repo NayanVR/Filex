@@ -46,19 +46,26 @@ pub fn run_shell_command(command: ShellCommand) -> i32 {
 
 fn shell_command(command: ShellCommand) -> anyhow::Result<()> {
     use filex::shell_integration as shell;
-    let exe = std::env::current_exe()?;
     match command {
-        ShellCommand::RegisterDefault => shell::register_default(&exe),
-        ShellCommand::UnregisterDefault => shell::unregister_default(),
-        ShellCommand::RegisterDialogs => shell::register_dialogs(&shell::dialog_shim_path(&exe)),
-        ShellCommand::UnregisterDialogs => shell::unregister_dialogs(),
-        ShellCommand::UnregisterAll => {
-            // Both, even if the first fails: the uninstaller gets one shot.
-            let default = shell::unregister_default();
-            let dialogs = shell::unregister_dialogs();
-            default.and(dialogs)
-        }
+        ShellCommand::Register(which) => shell::register(which, &std::env::current_exe()?),
+        ShellCommand::Unregister(which) => shell::unregister(which),
+        ShellCommand::UnregisterAll => shell::unregister_all(),
     }
+}
+
+/// Answer one kind of D-Bus call until idle (the session bus starts this),
+/// and return the exit code.
+pub fn run_desktop_service(service: filex::launch::DesktopService) -> i32 {
+    let _logging_guard = filex::diagnostics::logging::init("filex");
+    #[cfg(target_os = "linux")]
+    let result = filex::shell_integration::linux_service::serve(service);
+    #[cfg(not(target_os = "linux"))]
+    let result: anyhow::Result<()> = Err(anyhow::anyhow!("{} is for Linux", service.flag()));
+    if let Err(error) = &result {
+        tracing::error!("{service:?} service: {error:#}");
+        eprintln!("filex: {error:#}");
+    }
+    i32::from(result.is_err())
 }
 
 /// A target only the system file manager can show (Control Panel, the

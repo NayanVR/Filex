@@ -8,6 +8,7 @@ use super::{
     columns::{Column, ColumnImage},
     postings::{Postings, PostingsImage},
     storage::{Reader, Writer},
+    strings::Interner,
 };
 use crate::search::filter::{Filter, ItemMeta};
 use crate::search::literal::{LiteralImage, LiteralIndex};
@@ -126,27 +127,13 @@ impl Segment {
             Vec::new(),
         );
         let mut devices = Vec::new();
-        let mut dictionary = HashMap::<Vec<u8>, u32>::new();
-        let mut raw = Vec::new();
-        let mut raw_offsets = vec![0u32];
+        let mut dictionary = Interner::default();
         for record in records {
             ensure!(
                 record.id > ids.last().copied().unwrap_or(0),
                 "catalog IDs must increase"
             );
-            let raw_id = if let Some(&id) = dictionary.get(&record.name) {
-                id
-            } else {
-                let id = raw_offsets.len() as u32 - 1;
-                raw.extend_from_slice(&record.name);
-                ensure!(
-                    raw.len() < u32::MAX as usize,
-                    "raw names exceed segment size"
-                );
-                raw_offsets.push(raw.len() as u32);
-                dictionary.insert(record.name.clone(), id);
-                id
-            };
+            let (raw_id, _) = dictionary.intern(&record.name)?;
             ids.push(record.id);
             parents.push(record.parent);
             root_ids.push(record.root);
@@ -162,7 +149,9 @@ impl Segment {
             sizes.push(record.size.unwrap_or(0));
             mtimes.push(record.mtime.unwrap_or(0));
         }
-        drop(dictionary);
+        let Interner {
+            strings: mut raw, ..
+        } = dictionary;
         ids.shrink_to_fit();
         parents.shrink_to_fit();
         root_ids.shrink_to_fit();
@@ -173,16 +162,15 @@ impl Segment {
         sizes.shrink_to_fit();
         mtimes.shrink_to_fit();
         devices.shrink_to_fit();
-        raw.shrink_to_fit();
-        raw_offsets.shrink_to_fit();
+        raw.text.shrink_to_fit();
+        raw.offsets.shrink_to_fit();
         ensure!(ids.len() < u32::MAX as usize, "too many catalog files");
-        super::storage::release_builder_memory();
-        let raw_name =
-            |n: u32| &raw[raw_offsets[n as usize] as usize..raw_offsets[n as usize + 1] as usize];
-        // Three independent passes over the finished columns: metadata
-        // postings, the two sort orders, and the name search index (the
-        // longest) on this thread.
-        let (meta, (children, native_order), search) = std::thread::scope(|scope| {
+        super::storage::release_unused_memory();
+        let raw_name = |n: u32| raw.get(n as usize);
+        // Two independent passes over the raw columns: metadata postings and
+        // the two sort orders. The name index, whose working memory is the
+        // largest, waits until the columns are packed (FIL-84).
+        let (meta, (children, native_order)) = std::thread::scope(|scope| {
             let meta = scope.spawn(|| {
                 metadata_postings((0..ids.len()).filter(|&i| parents[i] != 0).map(|i| {
                     (
@@ -213,25 +201,13 @@ impl Segment {
                 });
                 (children, native_order)
             });
-            let search = LiteralIndex::build(names.iter().zip(&parents).map(|(&n, &parent)| {
-                if parent == 0 {
-                    ""
-                } else {
-                    std::str::from_utf8(raw_name(n)).unwrap_or("")
-                }
-            }));
             let join = |what| move |_| anyhow::anyhow!("{what} build panicked");
             anyhow::Ok((
                 meta.join().map_err(join("metadata"))?,
                 orders.join().map_err(join("sort order"))?,
-                search,
             ))
         })?;
         let (meta_keys, meta_postings) = meta?;
-        let search = search?;
-        let (names, variants, spellings) = spell(&search, ids.len(), |i| raw_name(names[i]))?;
-        drop(raw);
-        drop(raw_offsets);
         let root_files = parents
             .iter()
             .enumerate()
@@ -254,7 +230,29 @@ impl Segment {
         let sizes: Column<_> = sizes.into();
         let mtimes: Column<_> = mtimes.into();
         let children: Column<_> = children.into();
-        super::storage::release_builder_memory();
+        super::storage::release_unused_memory();
+        // A root's name is its path, which search leaves out; so is a
+        // spelling only roots have.
+        let mut searched = vec![false; raw.len()];
+        for (&n, _) in names.iter().zip(parents.iter()).filter(|(_, p)| *p != 0) {
+            searched[n as usize] = true;
+        }
+        let search = LiteralIndex::build_spelled(
+            raw.len(),
+            |n| match searched[n] {
+                true => std::str::from_utf8(raw.get(n)).unwrap_or(""),
+                false => "",
+            },
+            || {
+                names
+                    .iter()
+                    .zip(parents.iter())
+                    .map(|(&n, parent)| if parent == 0 { u32::MAX } else { n })
+            },
+        )?;
+        let (names, variants, spellings) = spell(&search, ids.len(), |i| raw_name(names[i]))?;
+        drop(raw);
+        super::storage::release_unused_memory();
         Ok(Self {
             root_counts,
             root_files,

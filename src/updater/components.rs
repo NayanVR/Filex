@@ -53,6 +53,11 @@ pub const COMPONENTS: &[Component] = &[
         kind: Kind::UserProcess,
     },
     Component {
+        id: "hotkey",
+        binary: "filex-hotkey.exe",
+        kind: Kind::UserProcess,
+    },
+    Component {
         id: "updater",
         binary: "filex-updater.exe",
         kind: Kind::Updater {

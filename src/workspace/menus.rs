@@ -572,6 +572,11 @@ impl Workspace {
                 }
             }
             Command::Share => self.share_selected(window, cx),
+            Command::ShareOnNetwork => {
+                if let Some(path) = path {
+                    self.share_on_network(path, window, cx);
+                }
+            }
             Command::Delete => self.trash_selected(cx),
             Command::Open => {
                 if let Some(path) = path {
@@ -643,6 +648,7 @@ impl Workspace {
             Command::SetAscending(ascending) => {
                 self.update_settings(cx, |s| s.sort.ascending = ascending)
             }
+            Command::SetGroup(group) => self.update_settings(cx, |s| s.sort.group = group),
             Command::OpenInApp(_) => {
                 if let (Some(path), Some(app)) = (path, app)
                     && self.validate_search_paths(std::slice::from_ref(&path), cx)
@@ -681,7 +687,7 @@ impl Workspace {
         }
     }
 
-    fn update_settings(
+    pub(super) fn update_settings(
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut filex::settings::Settings),
@@ -729,7 +735,7 @@ impl Workspace {
         }
     }
 
-    /// Share the selected files through the OS share sheet (Windows).
+    /// Share the selected files through the OS share sheet (Windows, macOS).
     fn share_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self
             .selected_paths()
@@ -750,10 +756,30 @@ impl Workspace {
                 cx.notify();
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        if let Err(err) = share_macos::share(window, &paths) {
+            self.notice = Some(format!("couldn't share: {err:#}").into());
+            cx.notify();
+        }
+        #[cfg(target_os = "linux")]
         {
             let _ = (window, paths);
         }
+    }
+
+    /// Open the OS's own network-sharing settings for the folder `path`
+    /// (FIL-43). The OS keeps the permissions; Filex only opens the way in.
+    fn share_on_network(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        shell_windows::share_on_network(platform::native_window(window), path);
+        #[cfg(target_os = "macos")]
+        if let Err(err) = share_macos::open_network_sharing() {
+            self.notice = Some(format!("couldn't open Sharing settings: {err}").into());
+            cx.notify();
+        }
+        let _ = (window, cx);
+        #[cfg(not(target_os = "windows"))]
+        let _ = path;
     }
 
     /// New › Folder: make "New folder" (or the next free "New folder 2")

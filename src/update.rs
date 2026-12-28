@@ -130,8 +130,14 @@ impl Manifest {
     /// Verify a downloaded artifact against this manifest: the cheap
     /// SHA-256 corruption check, then the authoritative Ed25519 signature.
     /// **The caller must not install unless this returns `Ok`.**
-    /// `public_key_hex` is the embedded, trusted key.
-    pub fn verify_payload(&self, data: &[u8], public_key_hex: &str) -> Result<(), UpdateError> {
+    /// `trusted_keys` are the embedded hex public keys; a signature by any
+    /// one of them is accepted, which is what makes a key rotation possible
+    /// (docs/design-distribution.md, "Release key").
+    pub fn verify_payload(
+        &self,
+        data: &[u8],
+        trusted_keys: &[impl AsRef<str>],
+    ) -> Result<(), UpdateError> {
         // 1. Fast integrity pre-check: catch a truncated/corrupted download
         //    before spending a signature verification on it.
         let actual = hex_encode(&Sha256::digest(data));
@@ -143,7 +149,6 @@ impl Manifest {
         }
 
         // 2. Authoritative check: Ed25519 signature over the artifact bytes.
-        let key = decode_public_key(public_key_hex)?;
         let sig_bytes = hex_decode(&self.signature, "signature")?;
         let sig_array: [u8; ED25519_SIGNATURE_LEN] = sig_bytes
             .as_slice()
@@ -151,9 +156,16 @@ impl Manifest {
             .map_err(|_| UpdateError::InvalidSignatureLength(sig_bytes.len()))?;
         let signature = Signature::from_bytes(&sig_array);
 
-        // `verify_strict` rejects malleable/degenerate signatures.
-        key.verify_strict(data, &signature)
-            .map_err(|_| UpdateError::SignatureVerification)
+        for key in trusted_keys {
+            // `verify_strict` rejects malleable/degenerate signatures.
+            if decode_public_key(key.as_ref())?
+                .verify_strict(data, &signature)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err(UpdateError::SignatureVerification)
     }
 }
 
@@ -297,7 +309,7 @@ pub enum UpdateAction {
 pub fn download_and_verify<F>(
     fetch: F,
     manifest: &Manifest,
-    public_key_hex: &str,
+    trusted_keys: &[impl AsRef<str>],
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, DownloadError>
 where
@@ -326,7 +338,7 @@ where
     }
 
     manifest
-        .verify_payload(&bytes, public_key_hex)
+        .verify_payload(&bytes, trusted_keys)
         .map_err(DownloadError::Verify)?;
     Ok(bytes)
 }
@@ -378,7 +390,7 @@ pub fn check_for_update<F>(
     fetch: F,
     manifest_url: &str,
     current: &str,
-    public_key_hex: &str,
+    trusted_keys: &[impl AsRef<str>],
     cancel: &CancelFlag,
 ) -> Result<UpdateAction, DownloadError>
 where
@@ -405,7 +417,7 @@ where
 
     // 3. Download the artifact and run the verify gate. Same injected
     //    fetcher, keyed by the manifest's URL.
-    let payload = download_and_verify(&fetch, &manifest, public_key_hex, cancel)?;
+    let payload = download_and_verify(&fetch, &manifest, trusted_keys, cancel)?;
     Ok(UpdateAction::Apply {
         version: manifest.version,
         payload,
@@ -664,7 +676,7 @@ mod tests {
         let (sk, pk) = test_key();
         let data = b"the real installer bytes";
         let m = valid_manifest(&sk, "1.0.0", data);
-        assert!(m.verify_payload(data, &pk).is_ok());
+        assert!(m.verify_payload(data, &[&pk]).is_ok());
     }
 
     #[test]
@@ -682,14 +694,14 @@ mod tests {
             signature,
             minimum_version: None,
         };
-        assert!(manifest.verify_payload(artifact, &public_hex).is_ok());
+        assert!(manifest.verify_payload(artifact, &[&public_hex]).is_ok());
         // A different key must not verify against this public key.
         let (_, other_priv) = generate_keypair().unwrap();
         let (_, other_sig) = sign_artifact(&other_priv, artifact).unwrap();
         let mut forged = manifest.clone();
         forged.signature = other_sig;
         assert!(matches!(
-            forged.verify_payload(artifact, &public_hex),
+            forged.verify_payload(artifact, &[&public_hex]),
             Err(UpdateError::SignatureVerification)
         ));
     }
@@ -718,7 +730,7 @@ mod tests {
         let malicious = b"malware payload of the same story";
         m.sha256 = hex_encode(&Sha256::digest(malicious)); // attacker fixes the hash
         assert!(matches!(
-            m.verify_payload(malicious, &pk),
+            m.verify_payload(malicious, &[&pk]),
             Err(UpdateError::SignatureVerification)
         ));
     }
@@ -730,7 +742,7 @@ mod tests {
         let mut m = valid_manifest(&sk, "1.0.0", data);
         m.sha256 = hex_encode(&Sha256::digest(b"different"));
         assert!(matches!(
-            m.verify_payload(data, &pk),
+            m.verify_payload(data, &[&pk]),
             Err(UpdateError::HashMismatch { .. })
         ));
     }
@@ -744,9 +756,27 @@ mod tests {
         let other = SigningKey::from_bytes(&[9u8; 32]);
         let wrong_pk = hex_encode(other.verifying_key().as_bytes());
         assert!(matches!(
-            m.verify_payload(data, &wrong_pk),
+            m.verify_payload(data, &[&wrong_pk]),
             Err(UpdateError::SignatureVerification)
         ));
+    }
+
+    /// Rotation: releases signed with the offline rollover key must install
+    /// on copies that shipped with both keys, and nothing else may.
+    #[test]
+    fn verify_accepts_any_trusted_key_and_needs_one() {
+        let (_, current) = test_key();
+        let rollover = SigningKey::from_bytes(&[9u8; 32]);
+        let rollover_pk = hex_encode(rollover.verifying_key().as_bytes());
+        let data = b"payload";
+        let m = valid_manifest(&rollover, "1.0.0", data);
+        assert!(m.verify_payload(data, &[&current, &rollover_pk]).is_ok());
+        for untrusting in [vec![current], vec![]] {
+            assert!(matches!(
+                m.verify_payload(data, &untrusting),
+                Err(UpdateError::SignatureVerification)
+            ));
+        }
     }
 
     #[test]
@@ -758,7 +788,7 @@ mod tests {
         // Non-hex signature.
         m.signature = "nothex!!".to_string();
         assert!(matches!(
-            m.verify_payload(data, &pk),
+            m.verify_payload(data, &[&pk]),
             Err(UpdateError::BadHex("signature"))
         ));
 
@@ -766,14 +796,14 @@ mod tests {
         let mut m2 = valid_manifest(&sk, "1.0.0", data);
         m2.signature = "aabb".to_string();
         assert!(matches!(
-            m2.verify_payload(data, &pk),
+            m2.verify_payload(data, &[&pk]),
             Err(UpdateError::InvalidSignatureLength(2))
         ));
 
         // Bad public key length.
         let m3 = valid_manifest(&sk, "1.0.0", data);
         assert!(matches!(
-            m3.verify_payload(data, "aabbcc"),
+            m3.verify_payload(data, &["aabbcc"]),
             Err(UpdateError::InvalidPublicKey)
         ));
     }
@@ -787,7 +817,7 @@ mod tests {
         let m = valid_manifest(&sk, "1.0.0", &data);
         let cancel = CancelFlag::new();
 
-        let got = download_and_verify(|_url, _c| Ok(data.clone()), &m, &pk, &cancel).unwrap();
+        let got = download_and_verify(|_url, _c| Ok(data.clone()), &m, &[&pk], &cancel).unwrap();
         assert_eq!(got, data);
     }
 
@@ -801,7 +831,7 @@ mod tests {
         let m = valid_manifest(&sk, "1.0.0", signed);
         let cancel = CancelFlag::new();
 
-        let result = download_and_verify(|_url, _c| Ok(b"malware".to_vec()), &m, &pk, &cancel);
+        let result = download_and_verify(|_url, _c| Ok(b"malware".to_vec()), &m, &[&pk], &cancel);
         assert!(matches!(result, Err(DownloadError::Verify(_))));
     }
 
@@ -811,8 +841,12 @@ mod tests {
         let m = valid_manifest(&sk, "1.0.0", b"x");
         let cancel = CancelFlag::new();
 
-        let result =
-            download_and_verify(|_url, _c| Err("dns failure".to_string()), &m, &pk, &cancel);
+        let result = download_and_verify(
+            |_url, _c| Err("dns failure".to_string()),
+            &m,
+            &[&pk],
+            &cancel,
+        );
         match result {
             Err(DownloadError::Network(msg)) => assert_eq!(msg, "dns failure"),
             other => panic!("expected Network, got {other:?}"),
@@ -833,7 +867,7 @@ mod tests {
                 Ok(b"x".to_vec())
             },
             &m,
-            &pk,
+            &[&pk],
             &cancel,
         );
         assert!(matches!(result, Err(DownloadError::Cancelled)));
@@ -854,7 +888,7 @@ mod tests {
                 Err("aborted".to_string())
             },
             &m,
-            &pk,
+            &[&pk],
             &cancel,
         );
         assert!(matches!(result, Err(DownloadError::Cancelled)));
@@ -875,7 +909,7 @@ mod tests {
                 Ok(data.clone())
             },
             &m,
-            &pk,
+            &[&pk],
             &cancel,
         );
         assert!(matches!(result, Err(DownloadError::Cancelled)));
@@ -916,7 +950,7 @@ mod tests {
             router(json, artifact.clone()),
             MANIFEST_URL,
             "1.0.0",
-            &pk,
+            &[&pk],
             &cancel,
         )
         .unwrap();
@@ -947,7 +981,7 @@ mod tests {
             },
             MANIFEST_URL,
             "2.0.0",
-            &pk,
+            &[&pk],
             &cancel,
         )
         .unwrap();
@@ -968,7 +1002,7 @@ mod tests {
             router(json, b"malware".to_vec()),
             MANIFEST_URL,
             "1.0.0",
-            &pk,
+            &[&pk],
             &cancel,
         );
         assert!(matches!(result, Err(DownloadError::Verify(_))));
@@ -982,7 +1016,7 @@ mod tests {
             |_url, _c| Ok(b"not json".to_vec()),
             MANIFEST_URL,
             "1.0.0",
-            &pk,
+            &[&pk],
             &cancel,
         );
         assert!(matches!(result, Err(DownloadError::Manifest(_))));

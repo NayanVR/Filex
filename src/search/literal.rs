@@ -4,15 +4,16 @@ use super::blocks::BlockIndex;
 use super::wavelet::{RankBits, WaveletMatrix};
 use crate::catalog::columns::Column;
 use crate::catalog::pool::BytePool;
-use crate::catalog::storage::{Packed, Reader, Writer};
+use crate::catalog::storage::{Packed, Reader, Writer, release_unused_memory};
 use crate::catalog::{
     normalize::{boundaries, nfc_fold},
     postings::Postings,
+    strings::Interner,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::{cmp::Ordering, collections::HashMap, ops::Range};
+use std::{cmp::Ordering, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
@@ -43,28 +44,84 @@ pub struct LiteralIndex {
 const PARALLEL_FOLD_MIN: usize = 64 * 1024;
 const MAX_FOLD_THREADS: usize = 4;
 
-/// Each distinct folded name in `names` (ordinals from `first`) with the
-/// folded byte positions of its original spellings' boundaries, unique in
-/// first-seen order, and its ascending file ordinals.
-type Folded = HashMap<String, (Vec<usize>, Vec<u32>)>;
-fn fold_names(names: &[&str], first: usize) -> Result<Folded> {
-    let mut dictionary = Folded::new();
-    for (i, name) in names.iter().enumerate() {
-        let file = first + i;
+/// No folded name: an empty or skipped one.
+const UNNAMED: u32 = u32::MAX;
+
+/// The distinct folded names of a run of names, in flat arrays (a heap
+/// string and two lists per name took ~200 bytes each).
+#[derive(Default)]
+struct Folded {
+    names: Interner,
+    /// Each input name's folded ID, or [`UNNAMED`].
+    ids: Vec<u32>,
+    /// Where each folded name's `positions` end.
+    ends: Vec<u32>,
+    /// Folded byte positions of the boundaries of the first spelling seen.
+    positions: Vec<u32>,
+    /// (folded ID, position) of other spellings' further boundaries.
+    extra: Vec<(u32, u32)>,
+}
+
+impl Folded {
+    /// Adds a name with its boundaries; repeats only add new boundaries.
+    fn add(&mut self, folded: &str, positions: impl Iterator<Item = u32>) -> Result<u32> {
+        let (id, new) = self.names.intern(folded.as_bytes())?;
+        if new {
+            self.positions.extend(positions);
+            self.ends.push(u32::try_from(self.positions.len())?);
+        } else {
+            let known = &self.positions[self.first(id)];
+            self.extra
+                .extend(positions.filter(|p| !known.contains(p)).map(|p| (id, p)));
+        }
+        Ok(id)
+    }
+
+    fn first(&self, id: u32) -> Range<usize> {
+        let start = id.checked_sub(1).map_or(0, |i| self.ends[i as usize]);
+        start as usize..self.ends[id as usize] as usize
+    }
+
+    /// Appends the names of the run after this one.
+    fn merge(&mut self, mut part: Folded) -> Result<()> {
+        if self.ids.is_empty() {
+            *self = part;
+            return Ok(());
+        }
+        let strings = &part.names.strings;
+        let mut merged = Vec::with_capacity(strings.len());
+        for id in 0..strings.len() as u32 {
+            let folded = std::str::from_utf8(strings.get(id as usize))?;
+            let positions = part.positions[part.first(id)].iter().copied();
+            merged.push(self.add(folded, positions)?);
+        }
+        let renumber = |id: u32| merged.get(id as usize).copied().unwrap_or(UNNAMED);
+        self.extra
+            .extend(part.extra.drain(..).map(|(id, p)| (renumber(id), p)));
+        self.ids.extend(part.ids.into_iter().map(renumber));
+        Ok(())
+    }
+}
+
+fn fold_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<Folded> {
+    let mut out = Folded::default();
+    let mut positions = Vec::new();
+    for name in names {
         ensure!(
             !name.contains('\0'),
             "NUL is reserved as the name separator"
         );
         let folded = nfc_fold(name);
-        if folded.is_empty() {
-            continue;
-        }
-        ensure!(file < u32::MAX as usize, "file count exceeds ordinal range");
-        let (positions, postings) = dictionary.entry(folded).or_default();
-        postings.push(file as u32);
-        folded_boundaries(name, positions);
+        let id = if folded.is_empty() {
+            UNNAMED
+        } else {
+            positions.clear();
+            folded_boundaries(name, &mut positions);
+            out.add(&folded, positions.iter().map(|&p| p as u32))?
+        };
+        out.ids.push(id);
     }
-    Ok(dictionary)
+    Ok(out)
 }
 
 /// Adds the folded-text byte positions of `name`'s boundaries to
@@ -156,124 +213,172 @@ impl LiteralIndex {
 
     pub fn build<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self> {
         let names: Vec<&str> = names.into_iter().collect();
-        let threads = if names.len() < PARALLEL_FOLD_MIN {
+        ensure!(
+            names.len() < UNNAMED as usize,
+            "file count exceeds ordinal range"
+        );
+        Self::build_spelled(names.len(), |i| names[i], || 0..names.len() as u32)
+    }
+
+    /// Builds from `count` spellings and, for each file in ordinal order,
+    /// the index of its spelling; an index past them leaves the file out.
+    /// Sharing spellings folds each only once. Every spelling must have a
+    /// file, or its name matches nothing.
+    pub(crate) fn build_spelled<'a, F: Iterator<Item = u32>>(
+        count: usize,
+        spelling: impl Fn(usize) -> &'a str + Sync,
+        files: impl Fn() -> F,
+    ) -> Result<Self> {
+        let threads = if count < PARALLEL_FOLD_MIN {
             1
         } else {
             std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_FOLD_THREADS))
         };
-        Self::build_folding_on(&names, threads)
+        Self::build_folding_on(count, spelling, files, threads)
     }
 
     /// Folding is the costliest per-name step, so large inputs fold in
-    /// contiguous ordinal chunks on `threads` threads. Merging the chunks in
-    /// order keeps every posting list ascending, as one pass would, so the
-    /// index is the same for any thread count.
-    fn build_folding_on(names: &[&str], threads: usize) -> Result<Self> {
-        let chunk = names.len().div_ceil(threads).max(1);
-        let parts = std::thread::scope(|scope| {
-            let handles: Vec<_> = names
-                .chunks(chunk)
-                .enumerate()
-                .map(|(k, part)| scope.spawn(move || fold_names(part, k * chunk)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .map_err(|_| anyhow::anyhow!("name folding panicked"))?
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let mut parts = parts.into_iter();
-        let mut dictionary = parts.next().unwrap_or_default();
-        for part in parts {
-            for (folded, (positions, files)) in part {
-                match dictionary.entry(folded) {
-                    std::collections::hash_map::Entry::Occupied(entry) => {
-                        let (known, list) = entry.into_mut();
-                        for position in positions {
-                            if !known.contains(&position) {
-                                known.push(position);
-                            }
-                        }
-                        list.extend(files);
-                    }
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert((positions, files));
-                    }
-                }
-            }
-        }
-        let mut names: Vec<_> = dictionary.into_iter().collect();
-        names.sort_unstable_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        for (_, (positions, _)) in &mut names {
-            positions.sort_unstable();
-        }
-        let lists: Vec<Vec<u32>> = names
-            .iter_mut()
-            .map(|(_, (_, list))| std::mem::take(list))
-            .collect();
-        // Positions are already unique (deduplicated on insert) and sorted.
-        let names: Vec<(String, Vec<usize>)> = names
-            .into_iter()
-            .map(|(name, (positions, _))| (name, positions))
-            .collect();
-        // The fuzzy dictionary reads only the sorted names, so it builds on
-        // its own thread while this one lays out the text and its indexes.
-        std::thread::scope(|scope| {
-            let fuzzy = scope.spawn(|| {
-                super::fuzzy::FuzzyIndex::build(names.iter().enumerate().map(
-                    |(id, (name, positions))| (id as u32, name.as_str(), positions.as_slice()),
-                ))
-            });
-            Self::build_text(&names, lists, fuzzy)
-        })
-    }
-
-    /// Everything but the fuzzy dictionary, which `fuzzy` is building, from
-    /// names sorted by (length, bytes) with their unique, sorted boundary
-    /// positions.
-    fn build_text(
-        names: &[(String, Vec<usize>)],
-        lists: Vec<Vec<u32>>,
-        fuzzy: std::thread::ScopedJoinHandle<'_, Result<super::fuzzy::FuzzyIndex>>,
+    /// contiguous chunks on `threads` threads. Everything is then ordered
+    /// by name, so the index is the same for any thread count.
+    fn build_folding_on<'a, F: Iterator<Item = u32>>(
+        count: usize,
+        spelling: impl Fn(usize) -> &'a str + Sync,
+        files: impl Fn() -> F,
+        threads: usize,
     ) -> Result<Self> {
-        let bytes = names
-            .iter()
-            .try_fold(0usize, |sum, (name, _)| sum.checked_add(name.len() + 1))
-            .ok_or_else(|| anyhow::anyhow!("name text size overflow"))?;
+        let chunk = count.div_ceil(threads).max(1);
+        let spelling = &spelling;
+        let folded = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..count)
+                .step_by(chunk)
+                .map(|start| {
+                    let run = start..(start + chunk).min(count);
+                    scope.spawn(move || fold_names(run.map(spelling)))
+                })
+                .collect();
+            let mut folded = Folded::default();
+            for handle in handles {
+                let part = handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("name folding panicked"))??;
+                folded.merge(part)?;
+            }
+            anyhow::Ok(folded)
+        })?;
+        let Folded {
+            names: Interner { strings, .. },
+            ids,
+            ends,
+            positions,
+            mut extra,
+        } = folded;
+        // The hash table just went; it is a third of the fold's memory.
+        release_unused_memory();
+        extra.sort_unstable();
+        extra.dedup();
+
+        // Rank order: (byte length, bytes).
+        let mut order: Vec<u32> = (0..strings.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| {
+            let (a, b) = (strings.get(a as usize), strings.get(b as usize));
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        });
+        let bytes = strings.text.len() + strings.len();
         ensure!(
             bytes <= u32::MAX as usize,
             "name text exceeds packed offset range"
         );
+        let mut ranks = vec![0u32; order.len()];
         let mut text = Vec::with_capacity(bytes);
-        let mut offsets = Vec::with_capacity(names.len() + 1);
-        let mut boundary_positions = Vec::new();
-        let postings = Postings::build(lists)?;
-        for (name, positions) in names {
-            offsets.push(text.len() as u32);
-            boundary_positions.extend(
-                positions
-                    .iter()
-                    .filter(|p| **p < name.len())
-                    .map(|p| (text.len() + p) as u32),
-            );
-            text.extend_from_slice(name.as_bytes());
+        let mut offsets = Vec::with_capacity(order.len() + 1);
+        // Absolute text positions of every name's boundaries, and where
+        // each name's end.
+        let mut boundaries = Vec::with_capacity(positions.len() + extra.len());
+        let mut boundary_ends = Vec::with_capacity(order.len());
+        for (rank, &id) in order.iter().enumerate() {
+            ranks[id as usize] = rank as u32;
+            let (name, offset) = (strings.get(id as usize), text.len() as u32);
+            offsets.push(offset);
+            text.extend_from_slice(name);
             text.push(0);
+            let first = id.checked_sub(1).map_or(0, |i| ends[i as usize]) as usize;
+            let own = positions[first..ends[id as usize] as usize].iter().copied();
+            let from = extra.partition_point(|e| e.0 < id);
+            let more = extra[from..].iter().take_while(|e| e.0 == id).map(|e| e.1);
+            let start = boundaries.len();
+            boundaries.extend(
+                own.chain(more)
+                    .filter(|&p| (p as usize) < name.len())
+                    .map(|p| offset + p),
+            );
+            boundaries[start..].sort_unstable();
+            boundary_ends.push(boundaries.len() as u32);
         }
         offsets.push(text.len() as u32);
-        let mut sorted: Vec<_> = (0..offsets.len() as u32 - 1).collect();
-        sorted.sort_unstable_by(|&a, &b| name(&text, &offsets, a).cmp(name(&text, &offsets, b)));
-        let fuzzy = fuzzy
-            .join()
-            .map_err(|_| anyhow::anyhow!("fuzzy index build panicked"))??;
+        drop((strings, order, ends, positions, extra));
+
+        // Each name's files, ascending: a counting sort of the files by rank.
+        let rank_of = |spelling: u32| {
+            let id = *ids.get(spelling as usize)?;
+            ranks.get(id as usize).map(|&rank| rank as usize)
+        };
+        let mut starts = vec![0u32; ranks.len() + 1];
+        for rank in files().filter_map(rank_of) {
+            starts[rank + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut slots = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
+        let mut next = starts.clone();
+        for (file, spelling) in files().enumerate() {
+            if let Some(rank) = rank_of(spelling) {
+                slots[next[rank] as usize] = file as u32;
+                next[rank] += 1;
+            }
+        }
+        drop((next, ids, ranks));
+        let postings = Postings::build(
+            starts
+                .windows(2)
+                .map(|w| &slots[w[0] as usize..w[1] as usize]),
+        )?;
+        drop((starts, slots));
+        release_unused_memory();
+
+        // The fuzzy dictionary reads only the names, so it builds on its own
+        // thread while this one sorts them.
+        let (fuzzy, sorted) = std::thread::scope(|scope| {
+            let (text, offsets) = (&text, &offsets);
+            let (boundaries, ends) = (&boundaries, &boundary_ends);
+            let fuzzy = scope.spawn(move || {
+                super::fuzzy::FuzzyIndex::build((0..ends.len()).map(|id| {
+                    let name = std::str::from_utf8(name(text, offsets, id as u32)).unwrap_or("");
+                    let first = id.checked_sub(1).map_or(0, |i| ends[i]) as usize;
+                    let own = &boundaries[first..ends[id] as usize];
+                    (
+                        id as u32,
+                        name,
+                        own.iter().map(move |p| (p - offsets[id]) as usize),
+                    )
+                }))
+            });
+            let mut sorted: Vec<_> = (0..offsets.len() as u32 - 1).collect();
+            sorted.sort_unstable_by(|&a, &b| name(text, offsets, a).cmp(name(text, offsets, b)));
+            let fuzzy = fuzzy
+                .join()
+                .map_err(|_| anyhow::anyhow!("fuzzy index build panicked"))??;
+            anyhow::Ok((fuzzy, sorted))
+        })?;
+        drop(boundary_ends);
+        release_unused_memory();
         Self::from_parts(
             Dictionary {
                 text,
                 offsets,
                 sorted,
             },
-            |_| Ok((postings, boundary_positions)),
+            |_| Ok((postings, boundaries)),
             fuzzy,
         )
     }
@@ -632,8 +737,11 @@ mod tests {
             })
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let one = LiteralIndex::build_folding_on(&names, 1).unwrap();
-        let four = LiteralIndex::build_folding_on(&names, 4).unwrap();
+        let build = |threads| {
+            let files = || 0..names.len() as u32;
+            LiteralIndex::build_folding_on(names.len(), |i| names[i], files, threads).unwrap()
+        };
+        let (one, four) = (build(1), build(4));
         assert_eq!(one.name_count(), four.name_count());
         for id in 0..one.name_count() as u32 {
             assert_eq!(one.name(id), four.name(id));

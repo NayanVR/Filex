@@ -4,43 +4,57 @@
 //! scrubbed by [`super::exception::scrub_text`]. Warn and below stay in the
 //! local log file.
 //!
-//! Each callsite reports at most [`PER_CALLSITE`] times per process, so an
-//! error inside a loop can't flood the pipeline.
+//! Each source line reports at most [`PER_LINE`] times per process, so an
+//! error inside a loop can't flood the pipeline. Keyed by line rather than
+//! `tracing` callsite: records from the `log` crate (all of GPUI's) share
+//! one callsite per level, so one noisy GPUI line used up the cap for every
+//! other (FIL-81).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
+use tracing_log::NormalizeEvent as _;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 
 use super::{exception, names};
 
-/// Reports per callsite per process.
-const PER_CALLSITE: u32 = 5;
+/// Reports per source line per process.
+const PER_LINE: u32 = 5;
+
+/// Target, file and line of an error.
+type Source = (String, Option<String>, Option<u32>);
 
 #[derive(Default)]
 pub struct AnalyticsLayer {
-    seen: Mutex<HashMap<tracing::callsite::Identifier, u32>>,
+    seen: Mutex<HashMap<Source, u32>>,
 }
 
 impl AnalyticsLayer {
-    /// Whether this callsite may report again (and count it).
-    fn admit(&self, id: tracing::callsite::Identifier) -> bool {
+    /// Whether this source line may report again (and count it).
+    fn admit(&self, meta: &Metadata<'_>) -> bool {
+        let source = (
+            meta.target().to_string(),
+            meta.file().map(str::to_string),
+            meta.line(),
+        );
         let Ok(mut seen) = self.seen.lock() else {
             return false;
         };
-        let count = seen.entry(id).or_default();
+        let count = seen.entry(source).or_default();
         *count += 1;
-        *count <= PER_CALLSITE
+        *count <= PER_LINE
     }
 }
 
 impl<S: Subscriber> Layer<S> for AnalyticsLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-        let meta = event.metadata();
+        // A `log` record's own target, file and line, not the bridge's.
+        let normalized = event.normalized_metadata();
+        let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
         if *meta.level() != Level::ERROR || !super::is_running() {
             return;
         }
@@ -48,7 +62,7 @@ impl<S: Subscriber> Layer<S> for AnalyticsLayer {
         if meta.target().starts_with("filex::diagnostics::analytics") {
             return;
         }
-        if !self.admit(meta.callsite()) {
+        if !self.admit(meta) {
             return;
         }
         let mut message = MessageOnly::default();
@@ -102,20 +116,52 @@ mod tests {
         assert_eq!(out.lock().unwrap().as_slice(), ["copy failed"]);
     }
 
-    #[test]
-    fn callsites_are_rate_limited() {
-        let layer = AnalyticsLayer::default();
-        struct Probe(std::sync::Arc<Mutex<Option<tracing::callsite::Identifier>>>);
-        impl<S: Subscriber> Layer<S> for Probe {
+    /// Runs `emit` against a layer that records which errors are admitted.
+    fn admitted(emit: impl FnOnce()) -> usize {
+        #[derive(Default)]
+        struct Count(AnalyticsLayer, std::sync::atomic::AtomicUsize);
+        struct Shared(std::sync::Arc<Count>);
+        impl<S: Subscriber> Layer<S> for Shared {
             fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-                *self.0.lock().unwrap() = Some(event.metadata().callsite());
+                let normalized = event.normalized_metadata();
+                if (self.0.0).admit(normalized.as_ref().unwrap_or_else(|| event.metadata())) {
+                    self.0.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
-        let id = std::sync::Arc::new(Mutex::new(None));
-        let subscriber = tracing_subscriber::registry().with(Probe(id.clone()));
-        tracing::subscriber::with_default(subscriber, || tracing::error!("x"));
-        let id = id.lock().unwrap().clone().unwrap();
-        let admitted = (0..10).filter(|_| layer.admit(id.clone())).count();
-        assert_eq!(admitted, PER_CALLSITE as usize);
+        let count = std::sync::Arc::new(Count::default());
+        let subscriber = tracing_subscriber::registry().with(Shared(count.clone()));
+        tracing::subscriber::with_default(subscriber, emit);
+        count.1.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_source_line_is_rate_limited() {
+        let once_each = admitted(|| (0..10).for_each(|_| tracing::error!("x")));
+        assert_eq!(once_each, PER_LINE as usize);
+    }
+
+    /// FIL-81 regression: every `log` record shares one tracing callsite, so
+    /// one noisy GPUI line silenced all the others.
+    #[test]
+    fn a_noisy_log_line_does_not_silence_another() {
+        let record = |line| {
+            let args = format_args!("invalid window handle");
+            tracing_log::format_trace(
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .target("gpui_platform_windows")
+                    .file(Some("window.rs"))
+                    .line(Some(line))
+                    .args(args)
+                    .build(),
+            )
+            .unwrap();
+        };
+        let count = admitted(|| {
+            (0..10).for_each(|_| record(1));
+            record(2);
+        });
+        assert_eq!(count, PER_LINE as usize + 1);
     }
 }

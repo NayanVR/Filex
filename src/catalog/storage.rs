@@ -218,7 +218,7 @@ impl<T: Pod> Default for Packed<T> {
 
 /// Large builds use temporary dictionaries and sort buffers. Return allocator
 /// caches between phases instead of retaining them in the long-lived daemon.
-pub(crate) fn release_builder_memory() {
+pub fn release_unused_memory() {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {

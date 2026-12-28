@@ -304,6 +304,7 @@ mod tests {
             },
             Capabilities {
                 share: true,
+                share_network: true,
                 terminal: true,
                 icon_strip: true,
             },

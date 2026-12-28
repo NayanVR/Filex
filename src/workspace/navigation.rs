@@ -9,6 +9,25 @@ use super::*;
 /// date columns flashing.
 const BACKFILL_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// A replaced listing at least this long is freed off the UI thread and its
+/// pages handed back to the OS.
+const LARGE_LISTING: usize = 10_000;
+
+/// Drops a listing no longer shown. A large one is several allocations per
+/// entry: freeing it here would stall a frame, and the allocator then keeps
+/// the pages, so the footprint never fell after leaving a 100k-item folder
+/// (FIL-57).
+fn free_listing(entries: Vec<Entry>, cx: &gpui::App) {
+    if entries.len() >= LARGE_LISTING {
+        cx.background_executor()
+            .spawn(async move {
+                drop(entries);
+                filex::catalog::storage::release_unused_memory();
+            })
+            .detach();
+    }
+}
+
 impl Workspace {
     /// Reload or load without a navigation cause (after a file op, a
     /// settings change). Reported as `NavVia::Other` only if it lands on a
@@ -186,7 +205,7 @@ impl Workspace {
                 }
                 self.refresh_preview(cx);
             }
-            Err(err) => self.show_load_error(path, format!("{err:#}")),
+            Err(err) => self.show_load_error(path, format!("{err:#}"), cx),
         }
         cx.notify();
         true
@@ -220,6 +239,7 @@ impl Workspace {
             self.renaming = None;
         }
         self.entries = entries;
+        self.regroup(cx);
         self.meta_pending = false;
         self.refresh_preview(cx);
         cx.notify();
@@ -227,9 +247,10 @@ impl Workspace {
 
     /// A failed load: drop the previous rows so nothing on screen (or in
     /// the selection) points into a folder the user has left.
-    fn show_load_error(&mut self, path: &Path, err: String) {
+    fn show_load_error(&mut self, path: &Path, err: String, cx: &mut Context<Self>) {
         self.listed_dir = path.to_path_buf();
-        self.entries.clear();
+        free_listing(std::mem::take(&mut self.entries), cx);
+        self.groups = Groups::default();
         self.selection.clear();
         self.load_error = Some(err.into());
         self.sync_folder_watch();
@@ -243,11 +264,19 @@ impl Workspace {
         }
     }
 
-    /// Center browse entry `ix`. The grid's list rows are card strips,
-    /// so an entry index must become its row index first.
+    /// Center browse entry `ix`. Rows can be card strips or section
+    /// headings, so an entry index must become its row index first.
     fn scroll_browse_to(&self, ix: usize) {
-        self.browse_scroll
-            .scroll_to_item(browse_row(ix, self.browse_cols), ScrollStrategy::Center);
+        self.browse_scroll.scroll_to_item(
+            self.groups.row_of(ix, self.browse_layout),
+            ScrollStrategy::Center,
+        );
+    }
+
+    /// Find the sections of the listing just installed. It was sorted with
+    /// the current settings: a change to them drops loads in flight.
+    fn regroup(&mut self, cx: &gpui::App) {
+        self.groups = Groups::new(&self.entries, &self.settings.read(cx).settings().sort);
     }
 
     /// After a tab switch: re-issue the load that was in flight when the
@@ -296,6 +325,7 @@ impl Workspace {
         self.cwd = path.to_path_buf();
         self.listed_dir = path.to_path_buf();
         let old = std::mem::replace(&mut self.entries, entries);
+        self.regroup(cx);
         self.meta_pending = false;
         self.load_error = None;
         if keep && !changed {
@@ -306,6 +336,7 @@ impl Workspace {
         } else {
             self.selection.clear();
         }
+        free_listing(old, cx);
         // Any in-flight rename points at rows that no longer exist, and
         // an open delete prompt belongs to the folder being left.
         self.renaming = None;
@@ -328,6 +359,19 @@ impl Workspace {
         self.sync_folder_watch();
     }
 
+    /// Save the details panel's width once its divider is let go, wherever
+    /// that was (gpui only reports drops that land on a drop target).
+    pub(super) fn finish_preview_drag(&mut self, cx: &mut Context<Self>) {
+        if cx.has_active_drag() {
+            return;
+        }
+        if let Some(width) = self.preview_drag.take() {
+            self.settings.update(cx, |store, cx| {
+                store.update(cx, |settings| settings.preview_width = width);
+            });
+        }
+    }
+
     /// Schedule a thumbnail decode for a visible image row (no-op if
     /// cached or in flight). Called from the list processor, so only
     /// rows that actually render ever spawn work.
@@ -345,11 +389,29 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.thumbnails.finish(&path, decoded);
+                if this.thumbnails.is_idle() {
+                    this.purge_after_thumbnails(cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Return freed decode buffers to the OS once no decode has run for a
+    /// moment. A photo's full-size pixels are 10–100 MB, and the allocator
+    /// keeps such blocks: a photo folder left the app at 367 MB, 30 of it live.
+    fn purge_after_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.thumbnail_purge = cx.background_spawn({
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(500));
+            async move {
+                timer.await;
+                filex::catalog::storage::release_unused_memory();
+            }
+        });
     }
 
     /// Length of whichever list selection currently applies to.
@@ -415,12 +477,12 @@ impl Workspace {
     /// PageUp / PageDown (`direction` ±1): move by one screen of rows, in
     /// both the list and the grid.
     pub(super) fn page_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let (handle, cols) = if self.query.is_empty() {
-            (&self.browse_scroll, self.browse_cols)
+        let (handle, rows, cols) = if self.query.is_empty() {
+            let layout = self.browse_layout;
+            (&self.browse_scroll, self.groups.rows(layout), layout.cols)
         } else {
-            (&self.results_scroll, 1)
+            (&self.results_scroll, self.results.len(), 1)
         };
-        let rows = self.active_list_len().div_ceil(cols.max(1));
         let step = match handle.0.borrow().last_item_size {
             Some(size) => page_items(
                 f32::from(size.item.height),
@@ -769,12 +831,6 @@ impl Workspace {
     }
 }
 
-/// The `uniform_list` row holding browse entry `ix` when each row holds
-/// `cols` entries.
-fn browse_row(ix: usize, cols: usize) -> usize {
-    ix / cols.max(1)
-}
-
 /// Entries in one screen: whole rows visible in `viewport_h`, given the
 /// list's `content_h` spread over `rows` uniform rows of `cols` entries.
 fn page_items(viewport_h: f32, content_h: f32, rows: usize, cols: usize) -> usize {
@@ -787,7 +843,7 @@ fn page_items(viewport_h: f32, content_h: f32, rows: usize, cols: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{browse_row, page_items};
+    use super::page_items;
 
     /// Regression (FIL-27 §3): PageDown did nothing; a page is the rows that
     /// fit on screen, times the grid's columns.
@@ -797,17 +853,5 @@ mod tests {
         assert_eq!(page_items(500., 2000., 10, 6), 12); // 200 px cards, 2.5 rows
         assert_eq!(page_items(100., 2000., 10, 6), 6); // card taller than view
         assert_eq!(page_items(500., 0., 0, 1), 1);
-    }
-
-    /// Regression: reveal/arrow keys in grid view scrolled to row `ix`
-    /// (an entry index), landing far below the selected card.
-    #[test]
-    fn grid_entries_map_to_their_card_row() {
-        assert_eq!(browse_row(0, 6), 0);
-        assert_eq!(browse_row(5, 6), 0);
-        assert_eq!(browse_row(6, 6), 1);
-        assert_eq!(browse_row(47, 6), 7);
-        assert_eq!(browse_row(47, 1), 47);
-        assert_eq!(browse_row(3, 0), 3);
     }
 }

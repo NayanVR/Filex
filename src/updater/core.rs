@@ -24,6 +24,9 @@ pub const IDLE_EXIT: Duration = Duration::from_secs(2 * 60);
 pub const READY_EXIT: Duration = Duration::from_secs(15 * 60);
 /// A fresh "up to date" answer is reused for this long instead of refetching.
 pub const RECHECK_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long the quitting app gets to be gone. Another window still open
+/// after this leaves the update for the next time Filex closes.
+pub const APP_CLOSE_WAIT: Duration = Duration::from_secs(30);
 
 /// `ERROR_SUCCESS_REBOOT_REQUIRED` from msiexec: files are replaced at the
 /// next boot.
@@ -39,8 +42,12 @@ pub trait Effects: Send + Sync + 'static {
     fn write_pending(&self, pending: &PendingInstall) -> Result<()>;
     /// Delete the pending record and every staged file.
     fn purge_staging(&self) -> Result<()>;
-    /// Bring Filex down for an install requested from `session`.
-    fn quiesce(&self, session: u32) -> Result<()>;
+    /// Wait up to `timeout` for the app to be closed in every session;
+    /// returns whether it is.
+    fn wait_app_closed(&self, timeout: Duration) -> Result<bool>;
+    /// Bring Filex down for an install requested from `session` (`None`:
+    /// the app is already closed).
+    fn quiesce(&self, session: Option<u32>) -> Result<()>;
     /// Write `bytes` into the staging directory as `file_name`.
     fn stage(&self, file_name: &str, bytes: &[u8]) -> Result<PathBuf>;
     /// Read a staged file back (for the post-write re-verification).
@@ -50,13 +57,17 @@ pub trait Effects: Send + Sync + 'static {
     fn run_installer(&self, msi: &Path, version: &str) -> Result<i32>;
     /// Start the app in `session` with that user's own token.
     fn relaunch_app(&self, session: u32) -> Result<()>;
+    /// Bring back the background helpers `quiesce` ended, for every
+    /// signed-in user. (The app starts the index daemon itself.)
+    fn restart_helpers(&self) -> Result<()>;
 }
 
 /// The trust anchors, all compiled in by the service binary.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub manifest_url: String,
-    pub public_key: String,
+    /// Hex Ed25519 keys; a payload signed by any of them is authentic.
+    pub public_keys: Vec<String>,
     pub current_version: String,
 }
 
@@ -65,11 +76,20 @@ struct Held {
     bytes: Vec<u8>,
 }
 
+/// What an install that had to wait for its payload should do.
+#[derive(Debug, Clone, Copy)]
+enum Apply {
+    /// Restart was clicked in this session.
+    Restart(u32),
+    /// The app quit with an update ready.
+    WhenClosed,
+}
+
 struct Inner {
     phase: Phase,
     held: Option<Held>,
-    /// Session that asked to install while no payload was ready yet.
-    apply_session: Option<u32>,
+    /// An install asked for while no payload was ready yet.
+    apply_next: Option<Apply>,
     last_activity: Instant,
     up_to_date_at: Option<Instant>,
     worker: Option<JoinHandle<()>>,
@@ -109,7 +129,7 @@ impl<E: Effects> Updater<E> {
             inner: Arc::new(Mutex::new(Inner {
                 phase: Phase::Idle,
                 held: None,
-                apply_session: None,
+                apply_next: None,
                 last_activity: Instant::now(),
                 up_to_date_at: None,
                 worker: None,
@@ -155,16 +175,34 @@ impl<E: Effects> Updater<E> {
                         inner.phase = Phase::Applying {
                             version: version.clone(),
                         };
-                        self.spawn(&mut inner, move |this| this.apply(session));
+                        self.spawn(&mut inner, move |this| this.apply(Some(session)));
                     }
                     Phase::Applying { .. } => {}
                     Phase::Checking | Phase::Downloading { .. } => {
-                        inner.apply_session = Some(session);
+                        inner.apply_next = Some(Apply::Restart(session));
                     }
                     Phase::Idle | Phase::UpToDate | Phase::Failed { .. } => {
-                        inner.apply_session = Some(session);
+                        inner.apply_next = Some(Apply::Restart(session));
                         self.start_check(&mut inner);
                     }
+                }
+                Response::Status(inner.phase.clone())
+            }
+            Command::ApplyOnExit => {
+                match &inner.phase {
+                    Phase::Ready { .. } => {
+                        self.spawn(&mut inner, |this| this.apply_when_closed());
+                    }
+                    // The service idles out long before most sessions end, so
+                    // the payload is usually gone: fetch it again.
+                    Phase::Idle | Phase::UpToDate | Phase::Failed { .. } => {
+                        inner.apply_next = Some(Apply::WhenClosed);
+                        self.start_check(&mut inner);
+                    }
+                    Phase::Checking | Phase::Downloading { .. } => {
+                        inner.apply_next.get_or_insert(Apply::WhenClosed);
+                    }
+                    Phase::Applying { .. } => {}
                 }
                 Response::Status(inner.phase.clone())
             }
@@ -209,17 +247,23 @@ impl<E: Effects> Updater<E> {
             Ok(None) => {
                 inner.phase = Phase::UpToDate;
                 inner.up_to_date_at = Some(Instant::now());
-                inner.apply_session = None;
+                inner.apply_next = None;
             }
             Ok(Some(held)) => {
                 let version = held.manifest.version.clone();
                 inner.held = Some(held);
-                if let Some(session) = inner.apply_session.take() {
-                    inner.phase = Phase::Applying { version };
-                    drop(inner);
-                    self.apply(session);
-                } else {
-                    inner.phase = Phase::Ready { version };
+                match inner.apply_next.take() {
+                    Some(Apply::Restart(session)) => {
+                        inner.phase = Phase::Applying { version };
+                        drop(inner);
+                        self.apply(Some(session));
+                    }
+                    Some(Apply::WhenClosed) => {
+                        inner.phase = Phase::Ready { version };
+                        drop(inner);
+                        self.apply_when_closed();
+                    }
+                    None => inner.phase = Phase::Ready { version },
                 }
             }
             Err(error) => {
@@ -227,7 +271,7 @@ impl<E: Effects> Updater<E> {
                 inner.phase = Phase::Failed {
                     message: error.to_string(),
                 };
-                inner.apply_session = None;
+                inner.apply_next = None;
             }
         }
     }
@@ -255,7 +299,7 @@ impl<E: Effects> Updater<E> {
         let bytes = download_and_verify(
             |url, cancel| effects.fetch(url, cancel),
             &manifest,
-            &self.config.public_key,
+            &self.config.public_keys,
             &self.cancel,
         )?;
         Ok(Some(Held { manifest, bytes }))
@@ -271,7 +315,35 @@ impl<E: Effects> Updater<E> {
 
     // --- apply -------------------------------------------------------------
 
-    fn apply(&self, session: u32) {
+    /// Install once no Filex window is open in any session. The update stays
+    /// `Ready` while waiting, so an app opened meanwhile still offers
+    /// Restart, and wins.
+    fn apply_when_closed(&self) {
+        let closed = self
+            .effects
+            .wait_app_closed(APP_CLOSE_WAIT)
+            .unwrap_or_else(|error| {
+                tracing::warn!("could not tell whether Filex is closed: {error:#}");
+                false
+            });
+        let mut inner = self.lock();
+        let Phase::Ready { version } = &inner.phase else {
+            return;
+        };
+        if !closed {
+            tracing::info!("Filex is still open; the update waits for the next exit");
+            return;
+        }
+        inner.phase = Phase::Applying {
+            version: version.clone(),
+        };
+        drop(inner);
+        self.apply(None);
+    }
+
+    /// `session` gets its window back afterwards; `None` when Filex was
+    /// already closed.
+    fn apply(&self, session: Option<u32>) {
         let held = self.lock().held.take();
         let result = match held {
             Some(held) => self.install(session, &held),
@@ -298,7 +370,7 @@ impl<E: Effects> Updater<E> {
     }
 
     /// The ordered install: record → quiesce → stage → re-verify → run.
-    fn install(&self, session: u32, held: &Held) -> Result<i32> {
+    fn install(&self, session: Option<u32>, held: &Held) -> Result<i32> {
         let version = &held.manifest.version;
         let file_name = staged_file_name(version)?;
         self.effects.write_pending(&PendingInstall {
@@ -315,7 +387,7 @@ impl<E: Effects> Updater<E> {
         let path = self.effects.stage(&file_name, &held.bytes)?;
         let staged = self.effects.read_staged(&path)?;
         held.manifest
-            .verify_payload(&staged, &self.config.public_key)
+            .verify_payload(&staged, &self.config.public_keys)
             .context("staged installer failed re-verification")?;
         tracing::info!("installing Filex {version} from {}", path.display());
         self.effects.run_installer(&path, version)
@@ -360,6 +432,9 @@ impl<E: Effects> Updater<E> {
             {
                 tracing::warn!("relaunching Filex in session {session} failed: {error:#}");
             }
+            if let Err(error) = self.effects.restart_helpers() {
+                tracing::warn!("restarting the background helpers failed: {error:#}");
+            }
             action.outcome
         });
         if let Err(error) = self.effects.purge_staging() {
@@ -375,7 +450,7 @@ impl<E: Effects> Updater<E> {
     /// payload.
     pub fn should_exit(&self, now: Instant) -> bool {
         let inner = self.lock();
-        if inner.phase.is_busy() || inner.apply_session.is_some() {
+        if inner.phase.is_busy() || inner.apply_next.is_some() {
             return false;
         }
         let limit = if matches!(inner.phase, Phase::Ready { .. }) {
@@ -429,6 +504,7 @@ mod tests {
         /// between write and msiexec).
         corrupt_stage: Mutex<bool>,
         now: Mutex<u64>,
+        app_open: Mutex<bool>,
     }
 
     impl Mock {
@@ -464,8 +540,12 @@ mod tests {
             self.staged.lock().unwrap().clear();
             Ok(())
         }
-        fn quiesce(&self, session: u32) -> Result<()> {
-            self.log(format!("quiesce {session}"));
+        fn wait_app_closed(&self, _: Duration) -> Result<bool> {
+            self.log("wait closed");
+            Ok(!*self.app_open.lock().unwrap())
+        }
+        fn quiesce(&self, session: Option<u32>) -> Result<()> {
+            self.log(format!("quiesce {session:?}"));
             Ok(())
         }
         fn stage(&self, file_name: &str, bytes: &[u8]) -> Result<PathBuf> {
@@ -494,6 +574,10 @@ mod tests {
             self.log(format!("relaunch {session}"));
             Ok(())
         }
+        fn restart_helpers(&self) -> Result<()> {
+            self.log("helpers");
+            Ok(())
+        }
     }
 
     fn setup(release: Option<(&str, &[u8])>) -> (Updater<Arc<Mock>>, Arc<Mock>) {
@@ -511,7 +595,7 @@ mod tests {
             mock.clone(),
             Config {
                 manifest_url: MANIFEST_URL.into(),
-                public_key: public_key(),
+                public_keys: vec![public_key()],
                 current_version: "1.0.0".into(),
             },
         );
@@ -565,16 +649,55 @@ mod tests {
             after_fetch,
             vec![
                 "write_pending 2.0.0",
-                "quiesce 7",
+                "quiesce Some(7)",
                 "stage Filex-2.0.0.msi",
                 "install Filex-2.0.0.msi 2.0.0",
                 // msiexec failed and we're still alive: give the user their
                 // window back and clean up.
                 "relaunch 7",
+                "helpers",
                 "purge",
             ]
         );
         assert!(matches!(updater.phase(), Phase::Failed { .. }));
+    }
+
+    #[test]
+    fn quitting_with_an_update_ready_installs_it_and_reopens_nothing() {
+        // Held, and dropped by an idle exit: both end in the same install.
+        for held in [true, false] {
+            let (updater, mock) = setup(Some(("2.0.0", b"installer bytes")));
+            if held {
+                updater.handle(Command::Check, 1);
+                updater.join_worker();
+            }
+            updater.handle(Command::ApplyOnExit, 1);
+            updater.join_worker();
+            assert_eq!(
+                calls(&mock)[2..],
+                [
+                    "wait closed",
+                    "write_pending 2.0.0",
+                    "quiesce None",
+                    "stage Filex-2.0.0.msi",
+                    "install Filex-2.0.0.msi 2.0.0",
+                    "helpers",
+                    "purge",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_open_window_keeps_the_update_waiting() {
+        let (updater, mock) = setup(Some(("2.0.0", b"installer bytes")));
+        *mock.app_open.lock().unwrap() = true;
+        updater.handle(Command::Check, 1);
+        updater.join_worker();
+        updater.handle(Command::ApplyOnExit, 1);
+        updater.join_worker();
+        assert!(matches!(updater.phase(), Phase::Ready { .. }));
+        assert_eq!(calls(&mock).last().unwrap(), "wait closed");
     }
 
     #[test]
@@ -657,11 +780,11 @@ mod tests {
         *mock.pending.lock().unwrap() = Some(PendingInstall {
             from_version: "0.9.0".into(),
             to_version: "1.0.0".into(),
-            session: 5,
+            session: Some(5),
             requested_at: 990,
         });
         updater.startup();
-        assert_eq!(calls(&mock), vec!["relaunch 5", "purge"]);
+        assert_eq!(calls(&mock), vec!["relaunch 5", "helpers", "purge"]);
         assert_eq!(updater.phase(), Phase::Idle);
     }
 
@@ -671,12 +794,12 @@ mod tests {
         *mock.pending.lock().unwrap() = Some(PendingInstall {
             from_version: "1.0.0".into(),
             to_version: "2.0.0".into(),
-            session: 5,
+            session: Some(5),
             requested_at: 990,
         });
         updater.startup();
         assert!(matches!(updater.phase(), Phase::Failed { .. }));
-        assert_eq!(calls(&mock), vec!["relaunch 5", "purge"]);
+        assert_eq!(calls(&mock), vec!["relaunch 5", "helpers", "purge"]);
     }
 
     #[test]
