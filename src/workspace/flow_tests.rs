@@ -517,6 +517,13 @@ mod pictures {
                 ws.pin_favorite(home.join("Documents").join(folder), cx);
             }
             ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+            for (file, folder) in [
+                ("Downloads/Invoice-2026-12.pdf", "Invoices"),
+                ("Desktop/Screenshot 14.02.11.png", "Screenshots"),
+                ("Downloads/brand-assets.zip", "Client/Brand"),
+            ] {
+                (ws.suggested).insert(home.join(file), home.join("Documents").join(folder));
+            }
             ws.set_arrivals(found, cx);
             window.focus(&ws.focus_handle, cx);
             ws.move_selection(1, false, cx);
@@ -532,7 +539,7 @@ mod pictures {
             studio.shoot(format!("just-in-{name}.png"));
         }
         studio.show(|_, _, cx| cx.set_global(Theme::dark()));
-        studio.show(|ws, window, cx| ws.activate_selected(window, cx));
+        studio.show(|ws, window, cx| ws.choose_folder_for_selected(window, cx));
         studio
             .cx
             .advance_clock(std::time::Duration::from_millis(500));
@@ -680,6 +687,60 @@ fn new_files_are_filed_from_the_just_in_page(cx: &mut TestAppContext) {
     workspace.read_with(cx, |ws, _| {
         assert!(!ws.filed.contains(&home.join("in/a.pdf")), "new again");
         assert!(ws.at_just_in());
+    });
+}
+
+/// Filing two files alike teaches Filex where the next ones go; then Enter
+/// files one, and "Put Away" the rest as a single action to undo.
+#[gpui::test]
+fn files_go_where_ones_like_them_went(cx: &mut TestAppContext) {
+    let names_in = ["Bill-3.pdf", "Bill-4.pdf", "Trip-3.jpg", "odd.txt"];
+    let (_dir, home) = home(&["bills/", "trips/"]);
+    for name in names_in
+        .iter()
+        .chain(&["Bill-1.pdf", "Bill-2.pdf", "Trip-1.jpg", "Trip-2.jpg"])
+    {
+        std::fs::write(home.join(name), b"x").unwrap();
+    }
+    let (workspace, cx) = open(&home, cx);
+    for (name, folder) in [
+        ("Bill-1.pdf", "bills"),
+        ("Bill-2.pdf", "bills"),
+        ("Trip-1.jpg", "trips"),
+        ("Trip-2.jpg", "trips"),
+    ] {
+        workspace.update(cx, |ws, cx| {
+            ws.drop_onto(home.join(folder), vec![home.join(name)], ClipMode::Cut, cx)
+        });
+        cx.run_until_parked();
+    }
+    let found = arrivals(&names_in.map(|name| home.join(name)));
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.suggested = super::just_in::suggest_folders(&ws.habits, &found);
+        assert_eq!(ws.suggested.len(), 3, "nothing is known about odd.txt");
+        ws.navigate(filex::just_in::location(), NavVia::Other, cx);
+        ws.set_arrivals(found, cx);
+        window.focus(&ws.focus_handle, cx);
+        ws.move_selection(1, false, cx);
+        ws.activate_selected(window, cx);
+        assert!(ws.context_menu.is_none(), "no need to ask");
+    });
+    cx.run_until_parked();
+    assert!(home.join("bills/Bill-3.pdf").exists());
+    workspace.update(cx, |ws, cx| ws.put_away(ws.suggested_arrivals(), cx));
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["odd.txt"]);
+    assert!(home.join("bills/Bill-4.pdf").exists() && home.join("trips/Trip-3.jpg").exists());
+    workspace.update(cx, |ws, cx| ws.undo_last(cx));
+    cx.run_until_parked();
+    assert!(home.join("Bill-4.pdf").exists() && home.join("Trip-3.jpg").exists());
+    assert!(home.join("bills/Bill-3.pdf").exists());
+
+    // A file with no known place still asks.
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.selection.select_one(0);
+        ws.activate_selected(window, cx);
+        assert!(ws.context_menu.is_some());
     });
 }
 

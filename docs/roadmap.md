@@ -393,7 +393,11 @@ anywhere, until each is moved or told to stay. Rule-based, from the index:
 - Skips source checkouts, folders that are themselves new (unpacked archives,
   package downloads), app data, and, outside Downloads, Desktop and home,
   code and unknown file types.
-- Next: suggest the folder for each file from where similar ones went.
+- Suggests a folder for a file once files alike (shared words in the name, same
+  type) went there (`src/habits.rs`): two of the last five alike, or four of
+  five when only the type matches. Learned from moves made in Filex only, kept
+  as words, type and folder in `habits.json`. Enter accepts; "Put N Away" takes
+  every suggestion as one undoable action.
 
 ## Phase 3 — Future (unchanged, still out of scope)
 

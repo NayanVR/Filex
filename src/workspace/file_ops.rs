@@ -526,6 +526,22 @@ impl Workspace {
         source: ev::OpSource,
         cx: &mut Context<Self>,
     ) {
+        let transfers = (sources.into_iter())
+            .map(|path| (path, dest_dir.clone()))
+            .collect();
+        self.spawn_transfers(transfers, mode, source, cx);
+    }
+
+    /// [`Self::spawn_transfer_batch`] with a folder for each item: still one
+    /// job and one undo.
+    pub(super) fn spawn_transfers(
+        &mut self,
+        transfers: Vec<(PathBuf, PathBuf)>,
+        mode: ClipMode,
+        source: ev::OpSource,
+        cx: &mut Context<Self>,
+    ) {
+        let (sources, folders): (Vec<PathBuf>, Vec<PathBuf>) = transfers.iter().cloned().unzip();
         if !self.validate_search_paths(&sources, cx) {
             return;
         }
@@ -541,9 +557,9 @@ impl Workspace {
         };
         self.jobs.push(Job {
             id: job_id,
-            label: format!("{verb} {} {}", sources.len(), plural_items(sources.len())).into(),
+            label: format!("{verb} {requested} {}", plural_items(requested)).into(),
             progress: progress.clone(),
-            paths: sources.iter().cloned().chain([dest_dir.clone()]).collect(),
+            paths: sources.into_iter().chain(folders).collect(),
         });
         self.spawn_job_ticker(job_id, cx);
         cx.notify();
@@ -557,7 +573,7 @@ impl Workspace {
                     async move {
                         let mut applied = Vec::new();
                         let mut failure = None;
-                        for source in sources {
+                        for (source, dest_dir) in transfers {
                             if let Some(hit) = identities.get(&source)
                                 && let Err(e) = filex::daemon::query::verify(hit)
                             {

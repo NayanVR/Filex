@@ -85,16 +85,26 @@ impl Workspace {
         };
         self.arrivals_epoch = epoch;
         self.arrivals_at = std::time::Instant::now();
-        let filed = self.filed.clone();
+        let (filed, habits) = (self.filed.clone(), self.habits.clone());
         self.arrivals_task = Some(cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { just_in::find(&client, &filed, &Default::default()) })
+                .spawn(async move {
+                    let found = just_in::find(&client, &filed, &Default::default())?;
+                    let suggested = suggest_folders(&habits, &found);
+                    anyhow::Ok((found, suggested))
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.arrivals_task = None;
                 match found {
-                    Ok(found) => this.set_arrivals(found, cx),
+                    Ok((found, suggested)) => {
+                        if this.suggested != suggested {
+                            this.suggested = suggested;
+                            cx.notify();
+                        }
+                        this.set_arrivals(found, cx);
+                    }
                     Err(err) => tracing::debug!("just in: {err:#}"),
                 }
             })
@@ -142,6 +152,7 @@ impl Workspace {
                 arrivals.retain(|entry| !entry.path.starts_with(gone));
             }
         }
+        self.habits.follow(applied, undo, &just_in::inboxes());
         self.filing_changed(cx);
     }
 
@@ -162,14 +173,19 @@ impl Workspace {
         // An answer on its way was asked before this; ask again.
         self.arrivals_task = None;
         self.arrivals_epoch = None;
-        let Some(file) = self.filed_file.clone() else {
+        let (Some(filed_file), Some(habits_file)) =
+            (self.filed_file.clone(), self.habits_file.clone())
+        else {
             return;
         };
-        let filed = self.filed.clone();
+        let (filed, habits) = (self.filed.clone(), self.habits.clone());
         cx.background_executor()
             .spawn(async move {
-                if let Err(err) = filed.save(&file) {
-                    tracing::error!("failed to save the filed list: {err:#}");
+                let saved = filed
+                    .save(&filed_file)
+                    .and_then(|()| habits.save(&habits_file));
+                if let Err(err) = saved {
+                    tracing::error!("failed to save what was filed where: {err:#}");
                 }
             })
             .detach();
@@ -239,9 +255,48 @@ impl Workspace {
         );
     }
 
-    /// Enter on the page: choose where the selection goes, with the likeliest
-    /// folder already highlighted, so Enter twice files it.
+    /// Enter on the page: put the selection in its suggested folders, or
+    /// choose one when any of it has none.
     pub(super) fn file_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self.selected_paths().into_iter().map(|(p, _)| p).collect();
+        if !paths.is_empty() && paths.iter().all(|path| self.suggested.contains_key(path)) {
+            self.put_away(paths, cx);
+        } else {
+            self.choose_folder_for_selected(window, cx);
+        }
+    }
+
+    /// Move each of `paths` to its suggested folder, as one action.
+    pub(super) fn put_away(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let transfers: Vec<(PathBuf, PathBuf)> = paths
+            .into_iter()
+            .filter_map(|path| {
+                let folder = self.suggested.get(&path)?.clone();
+                Some((path, folder))
+            })
+            .collect();
+        if let [(path, folder)] = &transfers[..] {
+            self.file_into(folder.clone(), vec![path.clone()], cx);
+        } else if !transfers.is_empty() {
+            self.spawn_transfers(transfers, ClipMode::Cut, ev::OpSource::Drop, cx);
+        }
+    }
+
+    /// The listed files that have a suggested folder.
+    pub(super) fn suggested_arrivals(&self) -> Vec<PathBuf> {
+        (self.entries.iter())
+            .filter(|entry| self.suggested.contains_key(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// Open the "Move to" choices for the selection, with the likeliest
+    /// folder already highlighted.
+    pub(super) fn choose_folder_for_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(lead) = self.selection.lead() else {
             return;
         };
@@ -389,6 +444,25 @@ impl Workspace {
         let selected = self.selection.contains(ix);
         let icon = self.render_icon_cell(&name, &path, false, None, PREVIEW, 1., cx);
         let line = || div().w_full().truncate();
+        let suggested = self.suggested.get(&path).cloned();
+        let choose = if suggested.is_some() {
+            ui::button::icon_button(
+                &theme,
+                ("move-to", ix),
+                "icons/chevron-down.svg",
+                theme.text_dim,
+                ui::button::IconSize::Medium,
+            )
+            .tooltip(ui::tooltip::text_tooltip("Another folder", theme))
+        } else {
+            ui::button::button(
+                &theme,
+                ("move-to", ix),
+                "Move to…",
+                ui::button::Variant::Secondary,
+                ui::button::Size::Small,
+            )
+        };
         let row = ui::list_row::list_row(&theme, ix, selected)
             .h(px(ROW_HEIGHT))
             .gap_3()
@@ -417,24 +491,40 @@ impl Workspace {
                     this.keep_here(this.drag_source_paths(ix), cx);
                 }))
             }))
-            .child(
+            .children(suggested.map(|folder| {
+                let path = path.clone();
                 ui::button::button(
                     &theme,
-                    ("move-to", ix),
-                    "Move to…",
-                    ui::button::Variant::Secondary,
+                    ("put-away", ix),
+                    format!("Move to {}", short_label(&folder)),
+                    if selected {
+                        ui::button::Variant::Primary
+                    } else {
+                        ui::button::Variant::Secondary
+                    },
                     ui::button::Size::Small,
                 )
-                .on_click(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if !this.selection.contains(ix) {
-                            this.select_click(ix, Default::default(), cx);
-                        }
-                        let paths = this.drag_source_paths(ix);
-                        this.open_filing_menu(paths, event.position(), window, cx);
-                    },
-                )),
+                .tooltip(ui::tooltip::text_tooltip(
+                    format!(
+                        "{} · Files like this went here before",
+                        display_path(&folder)
+                    ),
+                    theme,
+                ))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.put_away(vec![path.clone()], cx);
+                }))
+            }))
+            .child(
+                choose.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !this.selection.contains(ix) {
+                        this.select_click(ix, Default::default(), cx);
+                    }
+                    let paths = this.drag_source_paths(ix);
+                    this.open_filing_menu(paths, event.position(), window, cx);
+                })),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
                 if event.click_count() >= 2 {
@@ -456,10 +546,19 @@ impl Workspace {
     fn render_just_in_footer(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = *cx.theme();
         let moved = self.journal.last().and_then(moved_line);
-        let hint = if self.entries.is_empty() {
-            ""
+        let suggested = self.suggested_arrivals();
+        let lead = self.selection.lead().and_then(|ix| self.entries.get(ix));
+        let hint: SharedString = if self.entries.is_empty() {
+            "".into()
+        } else if let Some(folder) = lead.and_then(|entry| self.suggested.get(&entry.path)) {
+            let enter = shortcuts::label("shift-enter");
+            format!(
+                "Press Enter to move it to {}, or {enter} for another folder.",
+                short_label(folder)
+            )
+            .into()
         } else {
-            "Press Enter to move the selected file, or drag it to a folder in the sidebar."
+            "Press Enter to move the selected file, or drag it to a folder in the sidebar.".into()
         };
         let undo = moved.is_some();
         div()
@@ -477,7 +576,7 @@ impl Workspace {
                     div()
                         .w_full()
                         .truncate()
-                        .child(moved.unwrap_or(hint.into())),
+                        .child(moved.map_or(hint, SharedString::from)),
                 ),
             )
             .children(undo.then(|| {
@@ -491,7 +590,54 @@ impl Workspace {
                 .tooltip(self.action_tip("Undo", "undo", cx))
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.undo_last(cx)))
             }))
+            .children((suggested.len() > 1).then(|| {
+                ui::button::button(
+                    &theme,
+                    "put-all-away",
+                    format!("Put {} Away", suggested.len()),
+                    ui::button::Variant::Primary,
+                    ui::button::Size::Small,
+                )
+                .tooltip(ui::tooltip::text_tooltip(
+                    "Move every file that has a suggested folder",
+                    theme,
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.put_away(this.suggested_arrivals(), cx);
+                }))
+            }))
     }
+}
+
+/// The folder each of `found` most likely goes in: one that still exists and
+/// that the file isn't in already. Blocks on the disk.
+pub(super) fn suggest_folders(
+    habits: &filex::habits::Habits,
+    found: &[Entry],
+) -> std::collections::HashMap<PathBuf, PathBuf> {
+    let mut exists = std::collections::HashMap::new();
+    found
+        .iter()
+        .filter_map(|entry| {
+            let folder = habits.suggest(&entry.name)?;
+            let there = *exists
+                .entry(folder.to_path_buf())
+                .or_insert_with(|| folder.is_dir());
+            (there && entry.path.parent() != Some(folder))
+                .then(|| (entry.path.clone(), folder.to_path_buf()))
+        })
+        .collect()
+}
+
+/// A folder's name, short enough for a button.
+fn short_label(folder: &Path) -> String {
+    const MOST: usize = 22;
+    let label = filex::listing::location_label(folder);
+    if label.chars().count() <= MOST {
+        return label;
+    }
+    let start: String = label.chars().take(MOST - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// "report.pdf moved to Invoices", when that is what the action was.
@@ -504,7 +650,12 @@ fn moved_line(batch: &[ops::AppliedOp]) -> Option<String> {
     } else {
         format!("{} files", batch.len())
     };
-    let folder = filex::listing::location_label(to.parent()?);
+    let folder = to.parent()?;
+    let elsewhere = |op: &ops::AppliedOp| !matches!(op, ops::AppliedOp::Moved { to, .. } if to.parent() == Some(folder));
+    if rest.iter().any(elsewhere) {
+        return Some(format!("{what} put away"));
+    }
+    let folder = filex::listing::location_label(folder);
     Some(format!("{what} moved to {folder}"))
 }
 
@@ -525,6 +676,14 @@ mod tests {
         assert_eq!(
             moved_line(&[moved("a.pdf"), moved("b.pdf")]).as_deref(),
             Some("2 files moved to Invoices")
+        );
+        let elsewhere = ops::AppliedOp::Moved {
+            from: "/in/c.jpg".into(),
+            to: "/photos/c.jpg".into(),
+        };
+        assert_eq!(
+            moved_line(&[moved("a.pdf"), elsewhere]).as_deref(),
+            Some("2 files put away")
         );
         let made = ops::AppliedOp::Created { path: "/x".into() };
         assert_eq!(moved_line(&[made]), None);

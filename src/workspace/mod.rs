@@ -788,6 +788,11 @@ struct Workspace {
     /// New files already put away, and where that is remembered.
     filed: filex::just_in::Filed,
     filed_file: Option<PathBuf>,
+    /// Where files like each other were put, and where that is remembered.
+    habits: filex::habits::Habits,
+    habits_file: Option<PathBuf>,
+    /// The folder each of `arrivals` most likely goes in, where that is clear.
+    suggested: std::collections::HashMap<PathBuf, PathBuf>,
     /// Sidecar tag index: enumeration source for the sidebar TAGS section
     /// and the `tag:` filter, and the store whose path keys our file ops
     /// migrate. Shared into background closures, which persist it.
@@ -990,7 +995,10 @@ impl Workspace {
             .as_deref()
             .map(Recents::load)
             .unwrap_or_default();
-        let filed_file = (env.recents_file.as_ref()).map(|file| file.with_file_name("filed.json"));
+        let beside_recents =
+            |name| (env.recents_file.as_ref()).map(|file| file.with_file_name(name));
+        let filed_file = beside_recents("filed.json");
+        let habits_file = beside_recents("habits.json");
         shortcuts::install(&settings.read(cx).settings().keyboard_shortcuts.clone(), cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
@@ -1115,6 +1123,11 @@ impl Workspace {
                 .map(filex::just_in::Filed::load)
                 .unwrap_or_default(),
             filed_file,
+            habits: (habits_file.as_deref())
+                .map(filex::habits::Habits::load)
+                .unwrap_or_default(),
+            habits_file,
+            suggested: Default::default(),
             tags: std::sync::Arc::new(PlatformTags::load(env.tags_file)),
             drives: Vec::new(),
             search_debounce: None,

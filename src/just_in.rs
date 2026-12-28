@@ -45,11 +45,18 @@ pub fn is_just_in(path: &Path) -> bool {
     path.as_os_str() == LOCATION
 }
 
+/// The folders things land in by default, where nothing is put away yet.
+pub fn inboxes() -> Vec<PathBuf> {
+    [dirs::download_dir(), dirs::desktop_dir(), dirs::home_dir()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// The files that just came in. Blocks on the daemon and the disk.
 pub fn find(client: &Client, filed: &Filed, cancel: &AtomicBool) -> Result<Vec<Entry>> {
     let since = SystemTime::now() - WINDOW;
-    let inboxes = [dirs::download_dir(), dirs::desktop_dir(), dirs::home_dir()];
-    let mut arrivals = Arrivals::new(since, filed, inboxes.into_iter().flatten().collect());
+    let mut arrivals = Arrivals::new(since, filed, inboxes());
     let seconds = since.duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let query = Query {
         filters: vec![Filter::Modified(Bound::Ge(seconds))],
