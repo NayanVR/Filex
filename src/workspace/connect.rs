@@ -541,6 +541,7 @@ impl Workspace {
                 },
                 dialog.state.remember,
             )
+            .px_0()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(dialog) = this.connect.as_mut() {
                     dialog.state.remember = !dialog.state.remember;
@@ -609,6 +610,7 @@ impl Workspace {
                                     "Give the share the next free letter, like Z:, until you sign out.",
                                     dialog.state.map_drive_letter,
                                 )
+                                .px_0()
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     if let Some(dialog) = this.connect.as_mut() {
                                         dialog.state.map_drive_letter = !dialog.state.map_drive_letter;

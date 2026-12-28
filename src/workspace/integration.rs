@@ -102,25 +102,19 @@ impl Workspace {
                 },
             ),
         ];
-        let mut group = ui::settings_pane::group(theme);
-        let mut any = false;
+        let mut group = Vec::new();
         for (which, supported, on, id, title, description) in rows {
             if !supported {
                 continue;
             }
-            any = true;
-            group = group.child(
-                ui::settings_pane::toggle_row(theme, id, title, description, on).on_click(
-                    cx.listener(move |this, _, _, cx| this.set_integration(which, !on, cx)),
-                ),
+            group.push(
+                ui::settings_pane::toggle_row(theme, id, title, description, on)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_integration(which, !on, cx)),
+                    )
+                    .into_any_element(),
             );
         }
-        if !any {
-            group = group.child(ui::settings_pane::note(
-                theme,
-                "Not available on this platform yet.",
-            ));
-        }
-        group
+        ui::settings_pane::group(theme, group)
     }
 }

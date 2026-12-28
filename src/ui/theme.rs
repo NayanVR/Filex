@@ -80,6 +80,12 @@ pub fn sink(c: Rgba, t: f32) -> Rgba {
     }
 }
 
+/// The opaque colour `t` of the way from `from` to `to`, for a fill that
+/// changes over a transition.
+pub fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    blend(from, to, t)
+}
+
 /// How far the shell's top-left glow leans toward the accent: enough to
 /// read as a tint under the glass, not as a coloured window. Light stays
 /// low so `text_dim` sidebar labels at the top left keep 4.5:1.
