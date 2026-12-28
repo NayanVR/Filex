@@ -118,8 +118,17 @@ pub fn run(directory: &Path, roots: Vec<PathBuf>, stop: Arc<AtomicBool>) -> Resu
         port: listener.local_addr()?.port(),
         token: new_token()?,
     };
-    let handle = writer::start(directory, roots)?;
     let endpoint_path = publish_endpoint(directory, &endpoint)?;
+    let started = while_loading(&listener, &endpoint, directory, &stop, || {
+        writer::start(directory, roots)
+    });
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = std::fs::remove_file(&endpoint_path);
+            return Err(error);
+        }
+    };
     let filter = handle.shared.filter.clone();
     let handler = watch_handler(&handle, filter.clone(), directory.canonicalize()?);
     let watches = RootWatches::new(Arc::new(handler), filter)?;
@@ -141,6 +150,85 @@ pub fn run(directory: &Path, roots: Vec<PathBuf>, stop: Arc<AtomicBool>) -> Resu
     let wake = spawn_wake(&control, endpoint.port);
     accept_loop(&listener, &control);
     shut_down(control, workers, handle, wake, &endpoint_path)
+}
+
+/// A frame read while loading: short, because one thread answers everyone
+/// and the index is ready within seconds.
+const LOADING_FRAME_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Runs `load` (mapping and validating the segments, seconds for millions
+/// of entries on a slow or cold machine) while answering clients that the
+/// index is loading. Without this the endpoint only appeared afterwards,
+/// and the app reported search as unavailable meanwhile (FIL-83).
+/// Connections nobody read wait in the listener's backlog for `accept_loop`.
+fn while_loading<T>(
+    listener: &TcpListener,
+    endpoint: &Endpoint,
+    directory: &Path,
+    stop: &AtomicBool,
+    load: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let status = loading_status(directory);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for mut stream in listener.incoming().flatten() {
+                if let Some(command) =
+                    read_request(&endpoint.token, LOADING_FRAME_TIMEOUT, &mut stream)
+                {
+                    let _ = ipc::write_frame(&mut stream, &loading_reply(command, &status, stop));
+                }
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load));
+        done.store(true, Ordering::Release);
+        // Wakes the blocking accept above.
+        let _ = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, endpoint.port));
+        loaded.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// The status clients see until the index is loaded: the newest manifest's
+/// roots, building.
+fn loading_status(directory: &Path) -> ipc::Status {
+    let roots = crate::catalog::manifest::candidates(directory)
+        .ok()
+        .and_then(|manifests| manifests.into_iter().next())
+        .map_or_else(Vec::new, |(_, manifest)| manifest.roots);
+    ipc::Status {
+        building: true,
+        roots: (roots.into_iter())
+            .map(|root| ipc::RootStatus {
+                path: root.path,
+                files: 0,
+                state: "Building index".into(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Hints, touches and reconcile requests need nothing more: the reconcile
+/// every startup runs once loaded covers them.
+fn loading_reply(command: Command, status: &ipc::Status, stop: &AtomicBool) -> Response {
+    match command {
+        Command::Status => Response::Status(status.clone()),
+        Command::Search(_) | Command::StreamMatches(_) => Response::Error("Building index".into()),
+        Command::Reconcile
+        | Command::HintFilesystemChange { .. }
+        | Command::Cancel { .. }
+        | Command::Touch { .. } => Response::Ack,
+        Command::Shutdown => {
+            stop.store(true, Ordering::Relaxed);
+            Response::Ack
+        }
+        Command::AddRoot(_) | Command::RemoveRoot(_) | Command::Verify(_) => {
+            Response::Error(BUSY.into())
+        }
+    }
 }
 
 fn lock_directory(directory: &Path) -> Result<File> {
@@ -371,7 +459,7 @@ fn refuse_busy(mut stream: TcpStream, refused: &mut VecDeque<(Instant, TcpStream
 }
 
 fn serve(control: &Control, mut stream: TcpStream, reading: Slot, _live: Slot) {
-    let command = read_request(control, &mut stream);
+    let command = read_request(&control.token, FRAME_TIMEOUT, &mut stream);
     drop(reading);
     let Some(command) = command else { return };
     let response = match dispatch(control, &mut stream, command) {
@@ -383,12 +471,12 @@ fn serve(control: &Control, mut stream: TcpStream, reading: Slot, _live: Slot) {
 }
 
 /// Reads one frame and checks it's from a client holding the endpoint token.
-fn read_request(control: &Control, stream: &mut TcpStream) -> Option<Command> {
+fn read_request(token: &str, timeout: Duration, stream: &mut TcpStream) -> Option<Command> {
     stream.set_nodelay(true).ok()?;
-    stream.set_read_timeout(Some(FRAME_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(FRAME_TIMEOUT)).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
     let request = ipc::read_frame::<Request>(stream).ok()?;
-    if request.version != VERSION || !same_token(&request.token, &control.token) {
+    if request.version != VERSION || !same_token(&request.token, token) {
         let _ = ipc::write_frame(
             stream,
             &Response::Error("unauthorized or incompatible daemon client".into()),
@@ -1232,6 +1320,60 @@ mod tests {
             assert!(thread.join().unwrap().is_ok());
         }
         assert_eq!(control.filesystem.in_use(), 0);
+    }
+
+    /// FIL-83: clients get an answer from the moment the endpoint exists,
+    /// however long the index takes to load, and a silent one can't hold
+    /// up the handover to the real accept loop.
+    #[test]
+    fn answers_status_while_the_index_loads() {
+        let data = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = Endpoint {
+            version: VERSION,
+            port: listener.local_addr().unwrap().port(),
+            token: new_token().unwrap(),
+        };
+        let path = publish_endpoint(data.path(), &endpoint).unwrap();
+        crate::catalog::manifest::publish(
+            data.path(),
+            &crate::catalog::manifest::Manifest {
+                version: crate::catalog::manifest::VERSION,
+                epoch: 1,
+                sequence: 1,
+                next_id: 2,
+                segment: "segment-1.fx2".into(),
+                roots: vec![crate::catalog::segment::Root {
+                    id: 1,
+                    path: "/fixture".into(),
+                    device: 0,
+                }],
+                deltas: vec![],
+            },
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        let _silent = std::cell::RefCell::new(None);
+        let loaded = while_loading(&listener, &endpoint, data.path(), &stop, || {
+            let client = ipc::Client::connect(data.path())?;
+            let status = client.status()?;
+            ensure!(status.building && status.roots[0].path == Path::new("/fixture"));
+            let error = client
+                .search(Query::default(), &AtomicBool::new(false))
+                .unwrap_err();
+            ensure!(error.to_string() == "Building index", "{error}");
+            client.hint(1, vec!["/fixture/x".into()])?;
+            client.shutdown(Duration::ZERO).unwrap_err();
+            _silent.replace(Some(TcpStream::connect(("127.0.0.1", endpoint.port))?));
+            Ok(7)
+        });
+        assert_eq!(loaded.unwrap(), 7);
+        assert!(stop.load(Ordering::Relaxed), "a shutdown was dropped");
+        let failed = while_loading(&listener, &endpoint, data.path(), &stop, || {
+            anyhow::bail!("broken") as Result<()>
+        });
+        assert!(failed.is_err());
+        assert!(path.exists());
     }
 
     #[test]

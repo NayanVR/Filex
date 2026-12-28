@@ -212,7 +212,11 @@ mod tests {
     fn checkpoint_of_many_frames_syncs_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wal");
-        let file = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
         let mut out = BufWriter::new(file);
         for seq in 1..=2000 {
             write_frame(&mut out, &tx(seq)).unwrap();
@@ -225,7 +229,10 @@ mod tests {
         drop(wal);
         let (_, entries) = Wal::open(&path).unwrap();
         assert_eq!(sequences(&entries), (11..=2000).collect::<Vec<_>>());
-        assert!(elapsed < std::time::Duration::from_millis(1500), "{elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "{elapsed:?}"
+        );
     }
     #[test]
     fn checkpoint_past_last_sequence_empties_log_and_accepts_next() {

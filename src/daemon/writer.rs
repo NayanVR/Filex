@@ -1,7 +1,7 @@
 //! Single catalog writer. WAL durability precedes visible epochs. Frozen views
 //! feed one build coordinator while notifications populate a fresh overlay.
 use super::{
-    builder::{self, BuildRequest, Built, Mode, Scope, Subtrees},
+    builder::{self, BuildRequest, Built, Mode, Outcome, Scope, Subtrees},
     changes::{apply, new_trees, normalize_batch},
     ipc::{RootStatus, Status},
     recovery,
@@ -74,7 +74,7 @@ pub enum Command {
     Paths { paths: Vec<PathBuf>, remove: bool },
     AddRoot(PathBuf),
     RemoveRoot(PathBuf),
-    Built(Box<Result<Built>>),
+    Built(Result<Outcome>),
     Reconcile,
     Stop,
 }
@@ -183,10 +183,7 @@ pub(crate) fn start(directory: &Path, configured: Vec<PathBuf>) -> Result<Handle
         .spawn(move || {
             while let Ok(request) = build_rx.recv() {
                 let result = builder::build(request, &worker_stop);
-                if worker_commands
-                    .send(Command::Built(Box::new(result)))
-                    .is_err()
-                {
+                if worker_commands.send(Command::Built(result)).is_err() {
                     break;
                 }
             }
@@ -450,7 +447,7 @@ impl Writer {
                     return;
                 }
             }
-            // A subtree reconcile may write a delta while one fits the
+            // A reconcile may write a delta while one fits the
             // merge policy; the builder decides once it knows the size.
             let delta_budget = (due == Mode::Reconcile && !self.files.is_empty())
                 .then(|| {
@@ -458,12 +455,14 @@ impl Writer {
                     delta_budget(view.base.len(), &deltas)
                 })
                 .flatten();
+            let merge_deltas = view.deltas.len() >= MAX_DELTAS;
             if self
                 .build_tx
                 .send(BuildRequest {
                     view,
                     mode: self.mode,
                     delta_budget,
+                    merge_deltas,
                     scope: scope.clone(),
                     filter,
                     directory: self.directory.clone(),
@@ -501,7 +500,7 @@ impl Writer {
                 let batch = self.collect_batch(paths, remove);
                 (self.apply_batch(batch), None)
             }
-            Command::Built(result) => self.finish_build(*result),
+            Command::Built(result) => self.finish_build(result),
         };
         self.commit(deltas, replacement)
     }
@@ -622,14 +621,24 @@ impl Writer {
     /// Takes a build's result: publishes it, or backs off (or restarts the
     /// daemon) on failure. Returns the deltas to commit and the view to swap
     /// in with them.
-    fn finish_build(&mut self, result: Result<Built>) -> (Vec<Delta>, Option<Arc<View>>) {
+    fn finish_build(&mut self, result: Result<Outcome>) -> (Vec<Delta>, Option<Arc<View>>) {
         self.building = false;
         self.last_build = std::time::Instant::now();
         if self.mode == Mode::Reconcile {
             self.last_reconcile = Some((self.last_build, self.build_started.elapsed()));
         }
         match result {
-            Ok(built) => self.install(built),
+            Ok(Outcome::Built(built)) => self.install(*built),
+            Ok(Outcome::Unchanged {
+                skipped,
+                unavailable,
+            }) => {
+                self.retry_delay = BUILD_RETRY_DELAY;
+                self.note_walk(skipped, unavailable);
+                let view = self.owner.view.read().unwrap().clone();
+                let pending = std::mem::take(&mut self.pending_paths);
+                (self.normalize(&view, pending), None)
+            }
             Err(e) if must_restart(&e) => {
                 // Every retry would hand the same request to the
                 // same newer worker. The WAL already holds every
@@ -764,19 +773,7 @@ impl Writer {
         });
         self.counts = next_view.root_counts();
         let replacement = Some(next_view.clone());
-        {
-            // A completed build clears any
-            // earlier error; unreadable
-            // entries are reported apart.
-            let mut status = self.owner.status.write().unwrap();
-            status.error = None;
-            status.skipped = built.skipped as u64;
-        }
-        if self.mode == Mode::Reconcile {
-            let build_scope = &self.build_scope;
-            self.unavailable.retain(|&id, _| !build_scope.walks(id));
-            self.unavailable.extend(built.unavailable);
-        }
+        self.note_walk(built.skipped, built.unavailable);
         deltas.push(Delta::Roots(self.roots.clone()));
         let pending = std::mem::take(&mut self.pending_paths);
         deltas.extend(self.normalize(&next_view, pending));
@@ -793,6 +790,21 @@ impl Writer {
         // disk, readable or not.
         super::recovery::remove_legacy_files(&self.directory);
         (deltas, replacement)
+    }
+
+    /// A completed build clears any earlier error; entries and roots its
+    /// walk couldn't read are reported apart.
+    fn note_walk(&mut self, skipped: usize, unavailable: Vec<(u32, String)>) {
+        {
+            let mut status = self.owner.status.write().unwrap();
+            status.error = None;
+            status.skipped = skipped as u64;
+        }
+        if self.mode == Mode::Reconcile {
+            let build_scope = &self.build_scope;
+            self.unavailable.retain(|&id, _| !build_scope.walks(id));
+            self.unavailable.extend(unavailable);
+        }
     }
 
     /// Retries a failed build as a full reconcile after a growing delay.
@@ -882,12 +894,17 @@ fn next_build(
 
 /// How many entries (records plus tombstones) one more delta may hold
 /// without making [`next_build`] merge the base right away; `None` when
-/// none fits or the deltas are already at [`MAX_DELTAS`].
+/// none fits. At [`MAX_DELTAS`] it has to fold the existing ones in, so
+/// they count as part of it.
 pub(super) fn delta_budget(base: usize, deltas: &[usize]) -> Option<usize> {
-    let room = (base / DELTA_RATIO)
-        .max(FLUSH_RECORDS)
-        .saturating_sub(deltas.iter().sum());
-    (deltas.len() < MAX_DELTAS && room > 0).then_some(room)
+    let limit = (base / DELTA_RATIO).max(FLUSH_RECORDS);
+    let room = limit.saturating_sub(deltas.iter().sum());
+    let budget = if deltas.len() < MAX_DELTAS {
+        room
+    } else {
+        limit
+    };
+    (room > 0).then_some(budget)
 }
 
 /// Entries a delta contributes to the merge budget.
@@ -1529,7 +1546,7 @@ mod tests {
     fn finish(writer: &mut Writer, request: BuildRequest) {
         let built = builder::build(request, &AtomicBool::new(false));
         assert!(built.is_ok(), "{:?}", built.err());
-        assert!(writer.handle(Command::Built(Box::new(built))).is_continue());
+        assert!(writer.handle(Command::Built(built)).is_continue());
         assert!(!writer.building);
     }
 
@@ -1672,7 +1689,7 @@ mod tests {
                 .pending_paths
                 .contains_key(&root.join("sub/unzipped"))
         );
-        assert!(writer.handle(Command::Built(Box::new(built))).is_continue());
+        assert!(writer.handle(Command::Built(built)).is_continue());
         let view = writer.owner.view.read().unwrap().clone();
         assert!(view.resolve(&root.join("sub/unzipped")).is_some());
         assert!(
@@ -1856,6 +1873,96 @@ mod tests {
         assert_eq!(by_path(&reopened), after);
     }
 
+    /// FIL-82 regression: every daemon start walked all roots and rewrote
+    /// the whole base, even for an unchanged tree. Now a restart publishes
+    /// nothing when nothing changed, and a delta when little did.
+    #[test]
+    fn a_restart_on_an_unchanged_tree_publishes_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/kept.txt"), b"x").unwrap();
+        let (mut first, build_rx) = writer(data.path(), std::slice::from_ref(&root));
+        let request = start_reconcile(&mut first, &build_rx, Scope::All);
+        finish(&mut first, request);
+        let (before, files) = (by_path(&first), first.files.clone());
+        drop(first);
+
+        let (mut writer, build_rx) = writer(data.path(), std::slice::from_ref(&root));
+        let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+        // Changed after the walk's request: held back, applied afterwards.
+        event(&mut writer, root.join("sub/kept.txt"));
+        finish(&mut writer, request);
+        assert_eq!(writer.files, files, "an unchanged tree was republished");
+        assert_eq!(manifest::candidates(&writer.directory).unwrap().len(), 1);
+        assert!(writer.pending_paths.is_empty());
+        assert_eq!(by_path(&writer), before);
+
+        std::fs::write(root.join("sub/offline.txt"), b"x").unwrap();
+        let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+        finish(&mut writer, request);
+        assert_eq!(writer.files[0], files[0], "the base was rewritten");
+        assert_eq!(writer.files.len(), 2);
+        assert_eq!(hits(&writer, "offline"), [root.join("sub/offline.txt")]);
+    }
+
+    /// At the delta limit a reconcile folds the deltas into one instead of
+    /// rewriting the base, and still publishes nothing when nothing changed.
+    #[test]
+    fn a_reconcile_at_the_delta_limit_folds_the_deltas() {
+        let data = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().canonicalize().unwrap();
+        let (mut writer, build_rx) = walked_writer(data.path(), &root);
+        for i in 0..MAX_DELTAS {
+            std::fs::write(root.join(format!("n{i}.txt")), b"x").unwrap();
+            let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+            finish(&mut writer, request);
+        }
+        let files = writer.files.clone();
+        assert_eq!(files.len(), 1 + MAX_DELTAS);
+        let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+        finish(&mut writer, request);
+        assert_eq!(writer.files, files);
+
+        std::fs::remove_file(root.join("n0.txt")).unwrap();
+        std::fs::write(root.join("last.txt"), b"x").unwrap();
+        let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+        finish(&mut writer, request);
+        assert_eq!(writer.files.len(), 2);
+        assert_eq!(writer.files[0], files[0]);
+        assert_eq!(named(&writer, "n0.txt"), 0);
+        for name in ["n1.txt", "last.txt"] {
+            assert_eq!(named(&writer, name), 1, "{name}");
+        }
+    }
+
+    /// Roots are part of a generation: adding or removing one rebuilds the
+    /// base, since recovery rejects levels that disagree on them.
+    #[test]
+    fn a_changed_root_list_rebuilds_the_base() {
+        let data = tempfile::tempdir().unwrap();
+        let (tree, more) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = tree.path().canonicalize().unwrap();
+        let more = more.path().canonicalize().unwrap();
+        std::fs::write(more.join("other.txt"), b"x").unwrap();
+        let (mut writer, build_rx) = walked_writer(data.path(), &root);
+        for command in [
+            Command::AddRoot(more.clone()),
+            Command::RemoveRoot(more.clone()),
+        ] {
+            let adding = matches!(command, Command::AddRoot(_));
+            assert!(writer.handle(command).is_continue());
+            let request = start_reconcile(&mut writer, &build_rx, Scope::All);
+            finish(&mut writer, request);
+            assert_eq!(writer.files.len(), 1);
+            assert_eq!(named(&writer, "other.txt"), usize::from(adding));
+            let recovered = recovery::recover(&writer.directory, vec![]).unwrap();
+            assert_eq!(recovered.files, writer.files);
+        }
+    }
+
     /// R9 size guard: a subtree reconcile too big for a delta under the
     /// merge policy builds a base, within the same request.
     #[test]
@@ -1882,7 +1989,8 @@ mod tests {
         assert_eq!(delta_budget(1_000_000, &[100_000]), Some(25_000));
         assert_eq!(delta_budget(1_000_000, &[125_000]), None);
         assert_eq!(delta_budget(10, &[]), Some(FLUSH_RECORDS));
-        assert_eq!(delta_budget(10, &[1; MAX_DELTAS]), None);
+        assert_eq!(delta_budget(10, &[1; MAX_DELTAS]), Some(FLUSH_RECORDS));
+        assert_eq!(delta_budget(10, &[FLUSH_RECORDS; MAX_DELTAS]), None);
     }
 
     /// A reconcile whose paths all resolve outside every root (say, a

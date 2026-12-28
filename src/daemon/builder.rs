@@ -163,10 +163,34 @@ pub(super) struct BuildRequest {
     pub directory: PathBuf,
     pub next: Arc<AtomicU64>,
     pub progress: Arc<super::progress::WalkProgress>,
-    /// A [`Mode::Reconcile`] of subtrees only may come back as a delta of
-    /// at most this many entries (records plus tombstones) instead of a
-    /// new base; `None` always builds a base.
+    /// A [`Mode::Reconcile`] may come back as a delta of at most this many
+    /// entries (records plus tombstones) instead of a new base; `None`
+    /// always builds a base.
     pub delta_budget: Option<usize>,
+    /// Fold the view's existing deltas into that delta, which then replaces
+    /// them: there are already as many as the merge policy allows.
+    pub merge_deltas: bool,
+}
+
+/// What a build leaves the writer to install.
+pub(super) enum Outcome {
+    Built(Box<Built>),
+    /// A reconcile that found the view already matches the filesystem, so
+    /// there is nothing to publish (FIL-82).
+    Unchanged {
+        skipped: usize,
+        unavailable: Vec<(u32, String)>,
+    },
+}
+
+#[cfg(any(test, feature = "index-v2-lab"))]
+impl Outcome {
+    pub(super) fn built(self) -> Result<Built> {
+        match self {
+            Outcome::Built(built) => Ok(*built),
+            Outcome::Unchanged { .. } => anyhow::bail!("nothing changed"),
+        }
+    }
 }
 
 pub(super) struct Built {
@@ -177,14 +201,20 @@ pub(super) struct Built {
     /// Roots a reconcile meant to walk but couldn't reach, with why; their
     /// records were kept as the view held them.
     pub(super) unavailable: Vec<(u32, String)>,
-    /// A reconcile that came back as a delta: installed like a flush.
+    /// A reconcile that came back as a delta: installed like a flush, or
+    /// like a delta merge when it folded the older deltas in.
     pub(super) as_flush: bool,
+    pub(super) replaces_deltas: bool,
 }
 
 impl Built {
     /// How the writer installs this output of a `mode` build.
     pub(super) fn installs_as(&self, mode: Mode) -> Mode {
-        if self.as_flush { Mode::Flush } else { mode }
+        match (self.as_flush, self.replaces_deltas) {
+            (true, false) => Mode::Flush,
+            (true, true) => Mode::MergeDeltas,
+            (false, _) => mode,
+        }
     }
 }
 
@@ -219,7 +249,7 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Built> {
+pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Outcome> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let output = request.directory.join(format!("build-{stamp}.tmp"));
     let input = request.directory.join(format!("build-{stamp}-input.tmp"));
@@ -238,10 +268,19 @@ pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Built> {
             &request.view,
             request.mode == Mode::MergeDeltas,
         )),
-        Mode::Reconcile => subtree_delta(&request, stop)?.map(|rescan| {
-            (skipped, unavailable) = (rescan.skipped, rescan.unavailable);
-            rescan.changes
-        }),
+        Mode::Reconcile => match reconcile_delta(&request, stop)? {
+            Some(rescan) => {
+                (skipped, unavailable) = (rescan.skipped, rescan.unavailable);
+                let Some(changes) = rescan.changes else {
+                    return Ok(Outcome::Unchanged {
+                        skipped,
+                        unavailable,
+                    });
+                };
+                Some(changes)
+            }
+            None => None,
+        },
         Mode::Merge => None,
     };
     let as_flush = request.mode == Mode::Reconcile && delta.is_some();
@@ -287,14 +326,15 @@ pub(super) fn build(request: BuildRequest, stop: &AtomicBool) -> Result<Built> {
         "segment worker returned a different generation"
     );
     scratch.0.retain(|path| path != &output);
-    Ok(Built {
+    Ok(Outcome::Built(Box::new(Built {
         segment,
         path: output,
         sequence: request.view.epoch,
         skipped,
         unavailable,
         as_flush,
-    })
+        replaces_deltas: as_flush && request.merge_deltas,
+    })))
 }
 
 /// The records and sorted tombstones of a new delta, newest version winning.
@@ -529,46 +569,73 @@ fn walk_plans(
     Ok(skipped)
 }
 
-/// What a subtree-only reconcile found, as a delta over its view.
+/// What a reconcile found, as a delta over its view.
 struct Rescan {
-    changes: (Vec<Record>, Vec<u64>),
+    /// `None`: the view already holds everything as the walk found it.
+    changes: Option<(Vec<Record>, Vec<u64>)>,
     skipped: usize,
     unavailable: Vec<(u32, String)>,
 }
 
-/// A reconcile of subtrees only (no whole root), as a delta over the view
-/// rather than a new base: the overlays' changes as a flush takes them,
-/// overridden by the walk's records that differ from the view's, plus a
-/// deletion for every record whose parent the walk listed but that it
-/// didn't find, and for everything under such a deleted directory. Records
-/// outside the subtrees are neither read nor copied; walked records the
-/// view already holds as found stay where they are.
+/// File IDs seen by a walk, one bit each. IDs are handed out sequentially,
+/// so this stays near an eighth of a byte per ID ever allocated, where a
+/// hash set of every walked ID took ~20 bytes per entry.
+#[derive(Default)]
+struct IdSet(Vec<u64>);
+
+impl IdSet {
+    /// Adds `id`; whether it was new.
+    fn insert(&mut self, id: u64) -> bool {
+        let (word, bit) = ((id / 64) as usize, 1 << (id % 64));
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        let new = self.0[word] & bit == 0;
+        self.0[word] |= bit;
+        new
+    }
+
+    fn contains(&self, id: u64) -> bool {
+        (self.0.get((id / 64) as usize)).is_some_and(|word| word & (1 << (id % 64)) != 0)
+    }
+}
+
+/// A reconcile as a delta over the view rather than a new base: the
+/// overlays' changes as a flush takes them, overridden by the walk's
+/// records that differ from the view's, plus deletions for what the walk
+/// didn't find. Records outside the scope are neither read nor copied;
+/// walked records the view already holds as found stay where they are, so
+/// an unchanged tree has no changes at all and publishes nothing (FIL-82:
+/// every daemon start used to rewrite the whole index).
 ///
 /// The result answers like the base [`enumerate`] would build: the walk
-/// takes over only IDs that `enumerate` wouldn't have copied (records
-/// strictly inside a subtree, or not visible), and every visible record
-/// strictly inside a subtree that the walk didn't emit has an ancestor
-/// (or is one) whose parent the walk listed. That ancestor and all its
+/// takes over only IDs that `enumerate` wouldn't have copied (records of a
+/// wholly walked root, strictly inside a subtree, or not visible). In a
+/// wholly walked root, every record the walk didn't emit is deleted. In a
+/// subtree, every visible record the walk didn't emit has an ancestor (or
+/// is one) whose parent the walk listed; that ancestor and all its
 /// descendants are deleted explicitly: hidden only by the broken parent
 /// chain, they would still be ranked by every search until a merge, and
 /// count toward no merge budget.
 ///
-/// `None` builds a base instead: no budget, a whole root in scope, or a
-/// delta over budget. An over-budget build stops as soon as its entries
-/// exceed the budget, so it holds at most that many and wastes at most
-/// one walk of the subtrees before [`enumerate`] starts over.
-fn subtree_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Rescan>> {
+/// `None` builds a base instead: no budget, roots that differ from the
+/// base's (every level of a generation must agree on them), or a delta
+/// over budget. An over-budget build stops as soon as its entries exceed
+/// the budget, so it holds at most that many and wastes at most one walk
+/// before [`enumerate`] starts over.
+fn reconcile_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Rescan>> {
+    let view = &request.view;
     let Some(budget) = request.delta_budget else {
         return Ok(None);
     };
-    if matches!(request.scope, Scope::All) {
+    if view.base.roots != view.roots {
         return Ok(None);
     }
     let (plans, unavailable) = plan(request);
-    if plans.values().any(Option::is_none) {
-        return Ok(None);
-    }
-    let view = &request.view;
+    let whole: BTreeSet<u32> = (plans.iter())
+        .filter(|(_, plan)| plan.is_none())
+        .map(|(&id, _)| id)
+        .collect();
     let starts: Vec<(&PathBuf, u64)> = (plans.values().flatten().flatten())
         .map(|(dir, id)| (dir, *id))
         .collect();
@@ -576,13 +643,20 @@ fn subtree_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Res
     let parent_of = |id| view.record_projected(id, false, false).map(|r| r.parent);
     // Upper bound on the delta's entries: an overlay-only deletion in it
     // writes nothing (see [`split_changes`]).
-    let mut changes = pending_changes(view, false);
-    let mut emitted = HashSet::new();
+    let mut changes = pending_changes(view, request.merge_deltas);
+    let mut dirty = view.layers.iter().any(|l| !l.records.is_empty());
+    let mut emitted = IdSet::default();
+    // The subtrees' emitted IDs, whose listings are checked for deletions.
+    let mut listed: Vec<u64> = starts.iter().map(|s| s.1).collect();
     // Every walked ID counts for the deletions below; only what differs
     // from the view's newest version is written.
     let mut take = |record: Record, changes: &mut BTreeMap<u64, Option<Record>>| {
         emitted.insert(record.id);
+        if !whole.contains(&record.root) {
+            listed.push(record.id);
+        }
         if view.record(record.id).as_ref() != Some(&record) {
+            dirty = true;
             changes.insert(record.id, Some(record));
         }
     };
@@ -594,29 +668,55 @@ fn subtree_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Res
             take(fresh, &mut changes);
         }
     }
-    let mut claimed = HashSet::new();
+    let mut claimed = IdSet::default();
     let mut over = false;
     let walk = walk_plans(
         request,
         &plans,
-        // `enumerate` copies every visible record outside the subtrees
-        // first, so its walk can't take one over: neither may this one.
+        // `enumerate` copies every visible record outside its walk first,
+        // so it can't take one over: neither may this one.
         |id| {
-            (parent_of(id).is_some_and(|p| under.holds(p, parent_of)) || view.path(id).is_none())
-                && claimed.insert(id)
+            let walked = match view.record_projected(id, false, false) {
+                Some(r) => whole.contains(&r.root) || under.holds(r.parent, parent_of),
+                None => false,
+            };
+            (walked || view.path(id).is_none()) && claimed.insert(id)
         },
         |record| {
             take(record, &mut changes);
             over = changes.len() > budget;
-            ensure!(!over, "subtree delta over budget");
+            ensure!(!over, "reconcile delta over budget");
             Ok(())
         },
         stop,
     );
     if over {
+        tracing::info!(budget, "reconcile too large for a delta; rebuilding");
         return Ok(None);
     }
     let skipped = walk?;
+
+    // Wholly walked roots: whatever the view holds that the walk didn't.
+    if !whole.is_empty() {
+        let held = (view.segments())
+            .flat_map(|s| (0..s.len()).map(|slot| s.id(slot)))
+            .chain(view.layers.iter().flat_map(|l| l.records.keys().copied()));
+        for (n, id) in held.enumerate() {
+            if n % 4096 == 0 {
+                ensure!(!stop.load(Ordering::Relaxed), "segment build cancelled");
+            }
+            if !emitted.contains(id)
+                && (view.record_projected(id, false, false))
+                    .is_some_and(|r| whole.contains(&r.root))
+            {
+                dirty = true;
+                changes.insert(id, None);
+                if changes.len() > budget {
+                    return Ok(None);
+                }
+            }
+        }
+    }
 
     let mut overlay_children = HashMap::<u64, Vec<u64>>::new();
     for layer in &view.layers {
@@ -633,13 +733,13 @@ fn subtree_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Res
         (view.segments())
             .flat_map(|s| s.child_ids(parent))
             .chain(overlay_children.get(&parent).into_iter().flatten().copied())
-            .filter(move |id| !emitted.contains(id) && parent_of(*id) == Some(parent))
+            .filter(move |id| !emitted.contains(*id) && parent_of(*id) == Some(parent))
             .collect::<Vec<_>>()
     };
     // Gone: what a listed directory (or any emitted ID, in case one stopped
     // being a directory) no longer holds...
-    let listed = emitted.iter().copied().chain(starts.iter().map(|s| s.1));
-    let mut gone: Vec<u64> = listed.flat_map(&unwalked).collect();
+    let walked = listed.len();
+    let mut gone: Vec<u64> = listed.into_iter().flat_map(&unwalked).collect();
     // ...and, depth first, everything still under it. Each ID is expanded
     // at most once, so a parent cycle can't loop, and the budget caps the
     // whole walk.
@@ -649,21 +749,37 @@ fn subtree_delta(request: &BuildRequest, stop: &AtomicBool) -> Result<Option<Res
         if !seen.insert(id) {
             continue;
         }
+        dirty = true;
         changes.insert(id, None);
         if changes.len() > budget {
             return Ok(None);
         }
         gone.extend(unwalked(id));
     }
-    let walked = emitted.len();
-    let changes = split_changes(view, &view.deltas, changes);
-    let entries = changes.0.len() + changes.1.len();
-    tracing::info!(walked, entries, budget, "subtree reconcile as a delta");
-    if entries > budget {
-        return Ok(None);
+    if !dirty {
+        tracing::info!(whole = whole.len(), "reconcile found nothing changed");
+        return Ok(Some(Rescan {
+            changes: None,
+            skipped,
+            unavailable,
+        }));
     }
+    let older: &[Arc<Segment>] = if request.merge_deltas {
+        &[]
+    } else {
+        &view.deltas
+    };
+    let changes = split_changes(view, older, changes);
+    let entries = changes.0.len() + changes.1.len();
+    tracing::info!(
+        whole = whole.len(),
+        walked,
+        entries,
+        budget,
+        "reconcile as a delta"
+    );
     Ok(Some(Rescan {
-        changes,
+        changes: Some(changes),
         skipped,
         unavailable,
     }))
@@ -1111,9 +1227,11 @@ pub fn compact_view_to(view: Arc<View>, output: &Path) -> Result<Segment> {
             next: Arc::new(AtomicU64::new(0)),
             progress: Default::default(),
             delta_budget: None,
+            merge_deltas: false,
         },
         &AtomicBool::new(false),
-    )?;
+    )?
+    .built()?;
     if let Err(error) = std::fs::rename(&built.path, output) {
         drop(built.segment);
         let _ = std::fs::remove_file(built.path);
@@ -1312,6 +1430,7 @@ mod tests {
             next: Arc::new(AtomicU64::new(1)),
             progress: Default::default(),
             delta_budget: None,
+            merge_deltas: false,
         };
         let progress = request.progress.clone();
         let error = build(request, &AtomicBool::new(true)).err().unwrap();
@@ -1349,6 +1468,7 @@ mod tests {
             next: next.clone(),
             progress: Default::default(),
             delta_budget: None,
+            merge_deltas: false,
         };
         let mut spool = Vec::new();
         let (_, unavailable) = enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
@@ -1412,6 +1532,7 @@ mod tests {
             next: Arc::new(AtomicU64::new(10)),
             progress: Default::default(),
             delta_budget: None,
+            merge_deltas: false,
         };
         let mut spool = Vec::new();
         enumerate(&request, &mut spool, &AtomicBool::new(false)).unwrap();
@@ -1712,9 +1833,12 @@ mod tests {
                 next: Arc::new(AtomicU64::new(next)),
                 progress: Default::default(),
                 delta_budget: budget,
+                merge_deltas: false,
             },
             &AtomicBool::new(false),
         )
+        .unwrap()
+        .built()
         .unwrap()
     }
 
@@ -2104,6 +2228,77 @@ mod tests {
         );
     }
 
+    /// FIL-82: a reconcile of whole roots as a delta answers like the base
+    /// it replaces, over changes in an overlay, in an older delta, and
+    /// unseen until the walk, in both roots.
+    #[test]
+    fn a_whole_root_delta_merges_to_a_full_reconcile() {
+        use super::super::changes::{apply, normalize_batch};
+        let data = tempfile::tempdir().unwrap();
+        let (view, _dirs) = two_roots();
+        let (r, s) = (view.roots[0].path.clone(), view.roots[1].path.clone());
+        for root in [&r, &s] {
+            for dir in ["keep", "gone/deep", "mv"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            for file in ["top.txt", "keep/k.txt", "gone/deep/g.txt", "mv/m.txt"] {
+                std::fs::write(root.join(file), b"x").unwrap();
+            }
+        }
+        let next = Arc::new(AtomicU64::new(10));
+        let walked = reconcile(view, Scope::All, data.path(), &next);
+        let old = by_path(&walked);
+        let overlay = |view: &View, paths: Vec<PathBuf>| {
+            let batch = paths.into_iter().map(|p| (p, false));
+            let (changes, degraded, _) = normalize_batch(view, batch, &next);
+            assert!(!degraded);
+            let mut overlay = super::super::view::Overlay::default();
+            let mut roots = view.roots.clone();
+            for change in changes {
+                apply(&mut overlay, &mut roots, change);
+            }
+            vec![Arc::new(overlay)]
+        };
+        // Flushed earlier, then deleted before the walk.
+        std::fs::write(r.join("keep/flushed.txt"), b"x").unwrap();
+        let pending = View {
+            layers: overlay(&walked, vec![r.join("keep/flushed.txt")]),
+            ..walked.clone()
+        };
+        let older = flush(&pending, false, data.path(), "older.fx2");
+        let mut view = View {
+            deltas: vec![older],
+            epoch: 1,
+            ..walked
+        };
+        // In the overlay: one that stays, one gone again by the walk.
+        std::fs::write(s.join("live.txt"), b"x").unwrap();
+        std::fs::write(s.join("brief.txt"), b"x").unwrap();
+        view.layers = overlay(&view, vec![s.join("live.txt"), s.join("brief.txt")]);
+        // Offline changes.
+        std::fs::remove_file(s.join("brief.txt")).unwrap();
+        std::fs::remove_file(r.join("keep/flushed.txt")).unwrap();
+        std::fs::remove_dir_all(r.join("gone")).unwrap();
+        std::fs::rename(s.join("mv"), s.join("keep/moved")).unwrap();
+        std::fs::write(r.join("top.txt"), b"longer").unwrap();
+
+        let view = Arc::new(view);
+        let delta = delta_matches_full(&view, Scope::All, &old, data.path(), &next);
+        assert_eq!(
+            file_names(&delta),
+            [b"live.txt".to_vec(), b"top.txt".to_vec()].into()
+        );
+        // One root whole, the other by subtree.
+        let mixed = Scope::Roots(
+            [
+                (1, Subtrees::Whole),
+                (2, dirs(&[s.join("keep").to_str().unwrap()])),
+            ]
+            .into(),
+        );
+        delta_matches_full(&view, mixed, &old, data.path(), &next);
+    }
+
     /// A subtree delta writes only what changed: nothing for an unchanged
     /// subtree, the new file and its directory for one addition.
     #[test]
@@ -2120,23 +2315,25 @@ mod tests {
         let reconcile_sub = || {
             let scope = Scope::Roots([(1, dirs(&[r.join("sub").to_str().unwrap()]))].into());
             let scope = resolve_scope(&view, &Default::default(), scope);
-            let start = next.load(Ordering::Relaxed);
-            let built = build_with(
-                &view,
-                Mode::Reconcile,
+            let request = BuildRequest {
+                view: view.clone(),
+                mode: Mode::Reconcile,
                 scope,
-                data.path(),
-                Some(1000),
-                start,
-            );
-            assert!(built.as_flush);
-            built.segment
+                filter: Default::default(),
+                directory: data.path().to_path_buf(),
+                next: Arc::new(AtomicU64::new(next.load(Ordering::Relaxed))),
+                progress: Default::default(),
+                delta_budget: Some(1000),
+                merge_deltas: false,
+            };
+            build(request, &AtomicBool::new(false)).unwrap()
         };
-        let unchanged = reconcile_sub();
-        assert_eq!((unchanged.len(), unchanged.tombstones), (0, Some(vec![])));
+        assert!(matches!(reconcile_sub(), Outcome::Unchanged { .. }));
 
         std::fs::write(r.join("sub/inner/new.txt"), b"x").unwrap();
-        let added = reconcile_sub();
+        let added = reconcile_sub().built().unwrap();
+        assert!(added.as_flush);
+        let added = added.segment;
         assert_eq!(file_names(&added), [b"new.txt".to_vec()].into());
         // `inner` is rewritten only where adding an entry changes a
         // directory's size or mtime (APFS does; ext4 and NTFS may not).
@@ -2293,6 +2490,7 @@ mod tests {
                 next: next.clone(),
                 progress: Default::default(),
                 delta_budget: None,
+                merge_deltas: false,
             };
             let started = std::time::Instant::now();
             let mut spool = Vec::new();
