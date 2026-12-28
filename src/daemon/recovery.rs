@@ -18,6 +18,7 @@ pub(super) struct Recovered {
     pub wal: Wal,
     pub roots: Vec<Root>,
     pub base: Arc<Segment>,
+    pub parts: Vec<Arc<Segment>>,
     pub deltas: Vec<Arc<Segment>>,
     pub sequence: u64,
     pub next_id: u64,
@@ -54,11 +55,13 @@ pub(super) fn recover(directory: &Path, configured: Vec<PathBuf>) -> Result<Reco
             }
         }
     }
+    let mut split = 0;
     let files = selected.as_ref().map_or_else(Vec::new, |(m, _)| {
         m.files().map(|f| directory.join(f)).collect()
     });
-    let (mut roots, base, deltas, sequence, next_id, manifest_epoch) =
+    let (mut roots, base, mut parts, sequence, next_id, manifest_epoch) =
         if let Some((m, (base, deltas))) = selected {
+            split = m.parts;
             (m.roots, base, deltas, m.sequence, m.next_id, m.epoch)
         } else {
             (
@@ -70,6 +73,7 @@ pub(super) fn recover(directory: &Path, configured: Vec<PathBuf>) -> Result<Reco
                 0,
             )
         };
+    let deltas = parts.split_off(split);
     let (mut wal, mut transactions) = match Wal::open(&directory.join("updates.wal")) {
         Ok(w) => w,
         Err(error) => {
@@ -132,6 +136,7 @@ pub(super) fn recover(directory: &Path, configured: Vec<PathBuf>) -> Result<Reco
         wal,
         roots,
         base,
+        parts,
         deltas,
         sequence: seq,
         next_id,
@@ -191,8 +196,9 @@ fn remove_v1_index(directory: &Path) {
 }
 
 /// Open a manifest's base and deltas, checking they form one generation:
-/// same roots, a base without tombstones, deltas with them, and sequences
-/// that increase up to the manifest's.
+/// same roots, a base without tombstones, deltas with them (none in the
+/// parts of a split base, which come first), and sequences that increase up
+/// to the manifest's.
 fn open_generation(
     directory: &Path,
     m: &manifest::Manifest,
@@ -205,11 +211,17 @@ fn open_generation(
     );
     let mut sequence = base.sequence;
     let mut deltas = Vec::new();
-    for name in &m.deltas {
+    for (i, name) in m.deltas.iter().enumerate() {
         let delta = unsafe { Segment::open(&directory.join(name))? };
         ensure!(
             delta.tombstones.is_some() && delta.roots == m.roots && delta.sequence >= sequence,
             "manifest/delta mismatch"
+        );
+        ensure!(
+            i >= m.parts
+                || delta.sequence == base.sequence
+                    && delta.tombstones.as_ref().is_some_and(Vec::is_empty),
+            "manifest/part mismatch"
         );
         sequence = delta.sequence;
         deltas.push(Arc::new(delta));
@@ -265,6 +277,7 @@ mod tests {
             segment: segment.into(),
             roots: roots(),
             deltas: deltas.iter().map(|d| d.to_string()).collect(),
+            parts: 0,
         }
     }
 
@@ -297,6 +310,7 @@ mod tests {
         );
         let view = super::super::view::View {
             base: recovered.base,
+            parts: vec![],
             deltas: recovered.deltas,
             layers: vec![],
             roots: recovered.roots,

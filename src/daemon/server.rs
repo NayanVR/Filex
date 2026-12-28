@@ -1357,6 +1357,7 @@ mod tests {
                     device: 0,
                 }],
                 deltas: vec![],
+                parts: 0,
             },
         )
         .unwrap();

@@ -135,6 +135,7 @@ mod tests {
         }
         View {
             base: Arc::new(Segment::build(records, roots.clone(), 0).unwrap()),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
             roots,

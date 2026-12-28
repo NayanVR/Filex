@@ -61,6 +61,10 @@ const RETAINED_GENERATIONS: usize = 1;
 /// The base is rewritten once its deltas hold more than 1/`DELTA_RATIO` as
 /// many entries (and at least `FLUSH_RECORDS`).
 const DELTA_RATIO: usize = 8;
+/// A base larger than this is built and served as several segments, so the
+/// builder's memory stops growing with the number of files (FIL-84). Every
+/// search runs once per segment, so it stays above what most people have.
+const PART_RECORDS: usize = 1_000_000;
 const BUILD_RETRY_DELAY: Duration = Duration::from_secs(30);
 const BUILD_RETRY_LIMIT: Duration = Duration::from_secs(15 * 60);
 const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -233,6 +237,7 @@ fn open(
         wal,
         roots,
         base,
+        parts,
         deltas,
         sequence: seq,
         next_id,
@@ -244,10 +249,17 @@ fn open(
     let live: Vec<(PathBuf, Weak<Segment>)> = files
         .iter()
         .cloned()
-        .zip(std::iter::once(&base).chain(&deltas).map(Arc::downgrade))
+        .zip(
+            std::iter::once(&base)
+                .chain(&parts)
+                .chain(&deltas)
+                .map(Arc::downgrade),
+        )
         .collect();
+    let split = parts.len();
     let initial = Arc::new(View {
         base,
+        parts,
         deltas,
         layers: vec![Arc::new(active.clone())],
         roots: roots.clone(),
@@ -293,6 +305,8 @@ fn open(
         seq,
         manifest_epoch,
         files,
+        parts: split,
+        part_records: PART_RECORDS,
         live,
         counts,
         building: false,
@@ -336,6 +350,10 @@ struct Writer {
     manifest_epoch: u64,
     /// The published generation's segment files, base first.
     files: Vec<PathBuf>,
+    /// How many of `files`, after the first, are the rest of a split base.
+    parts: usize,
+    /// See [`BuildRequest::part_records`]; a field so tests can shrink it.
+    part_records: usize,
     live: Vec<(PathBuf, Weak<Segment>)>,
     counts: BTreeMap<u32, u64>,
     building: bool,
@@ -549,7 +567,7 @@ impl Writer {
         } else {
             let view = self.owner.view.read().unwrap().clone();
             next_build(
-                view.base.len(),
+                view.base_len(),
                 &view
                     .deltas
                     .iter()
@@ -600,7 +618,7 @@ impl Writer {
             let delta_budget = (due == Mode::Reconcile && !self.files.is_empty())
                 .then(|| {
                     let deltas: Vec<_> = view.deltas.iter().map(|d| delta_size(d)).collect();
-                    delta_budget(view.base.len(), &deltas)
+                    delta_budget(view.base_len(), &deltas)
                 })
                 .flatten();
             let merge_deltas = view.deltas.len() >= MAX_DELTAS;
@@ -611,6 +629,7 @@ impl Writer {
                     mode: self.mode,
                     delta_budget,
                     merge_deltas,
+                    part_records: self.part_records,
                     scope: scope.clone(),
                     filter,
                     directory: self.directory.clone(),
@@ -663,6 +682,11 @@ impl Writer {
                 // back what both used, or the allocator keeps it (FIL-85).
                 crate::catalog::storage::release_unused_memory();
                 if published {
+                    // Only now has the old view gone: retired while it was
+                    // still mapped, its files stayed until the next build.
+                    if let Ok(manifests) = manifest::candidates(&self.directory) {
+                        retire(&self.directory, &manifests, &self.live);
+                    }
                     self.note_cost(build_time);
                 }
                 return flow;
@@ -858,9 +882,20 @@ impl Writer {
         let mut next_files = match built.installs_as(self.mode) {
             Mode::Flush => self.files.clone(),
             Mode::Reconcile | Mode::Merge => vec![],
-            Mode::MergeDeltas => self.files[..1].to_vec(),
+            Mode::MergeDeltas => self.files[..1 + self.parts].to_vec(),
+        };
+        let parts = match built.installs_as(self.mode) {
+            Mode::Flush | Mode::MergeDeltas => self.parts,
+            Mode::Reconcile | Mode::Merge => built.parts.len(),
         };
         next_files.push(final_path.clone());
+        // Only a base build has these.
+        let mut renames = vec![(built.path.clone(), final_path.clone())];
+        for (i, (path, _)) in built.parts.iter().enumerate() {
+            let part = directory.join(format!("segment-{:020}-{}.fx2", self.manifest_epoch, i + 1));
+            next_files.push(part.clone());
+            renames.push((path.clone(), part));
+        }
         let name = |path: &Path| {
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -874,15 +909,21 @@ impl Writer {
             segment: name(&next_files[0]),
             roots: built.segment.roots.clone(),
             deltas: next_files[1..].iter().map(|p| name(p)).collect(),
+            parts,
         };
         let publication = (|| -> Result<()> {
-            std::fs::rename(&built.path, &final_path)?;
+            for (from, to) in &renames {
+                std::fs::rename(from, to)?;
+            }
             manifest::sync_dir(directory)?;
             manifest::publish(directory, &m)?;
             Ok(())
         })();
         match publication {
-            Ok(()) => self.swap_in(built, final_path, next_files),
+            Ok(()) => {
+                self.parts = parts;
+                self.swap_in(built, final_path, next_files)
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -891,9 +932,10 @@ impl Writer {
                 );
                 self.owner.status.write().unwrap().error =
                     Some(format!("index publication failed: {e}"));
-                let scratch = built.path.clone();
                 drop(built);
-                let _ = std::fs::remove_file(scratch);
+                for (scratch, _) in renames {
+                    let _ = std::fs::remove_file(scratch);
+                }
                 self.back_off();
                 (Vec::new(), None)
             }
@@ -914,7 +956,9 @@ impl Writer {
             mode = ?self.mode,
             delta = built.as_flush,
             secs = self.build_started.elapsed().as_secs_f32(),
-            records = built.segment.len(),
+            records = built.segment.len()
+                + built.parts.iter().map(|(_, s)| s.len()).sum::<usize>(),
+            parts = built.parts.len(),
             bytes = std::fs::metadata(&final_path)
                 .map_or(0, |m| m.len()),
             "index generation published"
@@ -922,22 +966,35 @@ impl Writer {
         let old = self.owner.view.read().unwrap().clone();
         let shape = built.installs_as(self.mode);
         let built_segment = Arc::new(built.segment);
-        let (base, levels) = match shape {
+        let parts: Vec<_> = (built.parts.into_iter())
+            .map(|(_, part)| Arc::new(part))
+            .collect();
+        let (base, parts, levels) = match shape {
             Mode::Flush => {
                 let mut deltas = old.deltas.clone();
                 deltas.push(built_segment.clone());
-                (old.base.clone(), deltas)
+                (old.base.clone(), old.parts.clone(), deltas)
             }
-            Mode::Reconcile | Mode::Merge => (built_segment.clone(), vec![]),
-            Mode::MergeDeltas => (old.base.clone(), vec![built_segment.clone()]),
+            Mode::Reconcile | Mode::Merge => (built_segment.clone(), parts, vec![]),
+            Mode::MergeDeltas => (
+                old.base.clone(),
+                old.parts.clone(),
+                vec![built_segment.clone()],
+            ),
         };
         self.live.retain(|(_, weak)| weak.strong_count() > 0);
         self.live.push((final_path, Arc::downgrade(&built_segment)));
+        if matches!(shape, Mode::Reconcile | Mode::Merge) {
+            let paths = next_files[1..].iter().cloned();
+            self.live
+                .extend(paths.zip(parts.iter().map(Arc::downgrade)));
+        }
         self.files = next_files;
         self.frozen.clear();
         let layers = vec![Arc::new(self.active.clone())];
         let next_view = Arc::new(View {
             base,
+            parts,
             deltas: levels,
             layers,
             roots: self.roots.clone(),
@@ -949,14 +1006,11 @@ impl Writer {
         deltas.push(Delta::Roots(self.roots.clone()));
         let pending = std::mem::take(&mut self.pending_paths);
         deltas.extend(self.normalize(&next_view, pending));
-        if let Ok(manifests) = manifest::candidates(&self.directory) {
-            if let Some((_, oldest)) = manifests.iter().take(RETAINED_GENERATIONS).next_back()
-                && let Err(e) = self.wal.checkpoint(oldest.sequence)
-            {
-                self.owner.status.write().unwrap().error =
-                    Some(format!("WAL checkpoint failed: {e}"));
-            }
-            retire(&self.directory, &manifests, &self.live);
+        if let Ok(manifests) = manifest::candidates(&self.directory)
+            && let Some((_, oldest)) = manifests.iter().take(RETAINED_GENERATIONS).next_back()
+            && let Err(e) = self.wal.checkpoint(oldest.sequence)
+        {
+            self.owner.status.write().unwrap().error = Some(format!("WAL checkpoint failed: {e}"));
         }
         // A full build supersedes everything older on
         // disk, readable or not.
@@ -1026,6 +1080,7 @@ impl Writer {
             layers.push(Arc::new(self.active.clone()));
             *self.owner.view.write().unwrap() = Arc::new(View {
                 base: view.base.clone(),
+                parts: view.parts.clone(),
                 deltas: view.deltas.clone(),
                 layers,
                 roots: self.roots.clone(),
@@ -1163,14 +1218,15 @@ fn join_within(thread: std::thread::JoinHandle<()>, grace: Duration) {
 }
 
 fn publish(owner: &Shared, frozen: &[Arc<Overlay>], active: &Overlay, roots: &[Root], epoch: u64) {
-    let (base, deltas) = {
+    let (base, parts, deltas) = {
         let view = owner.view.read().unwrap();
-        (view.base.clone(), view.deltas.clone())
+        (view.base.clone(), view.parts.clone(), view.deltas.clone())
     };
     let mut layers = frozen.to_vec();
     layers.push(Arc::new(active.clone()));
     *owner.view.write().unwrap() = Arc::new(View {
         base,
+        parts,
         deltas,
         layers,
         roots: roots.to_vec(),
@@ -1379,6 +1435,7 @@ mod tests {
             segment: segment.into(),
             roots: vec![],
             deltas: deltas.iter().map(|d| d.to_string()).collect(),
+            parts: 0,
         };
         let manifests = [
             manifest(4, "segment-1.fx2", &["segment-3.fx2", "segment-4.fx2"]),
@@ -2127,6 +2184,154 @@ mod tests {
         assert_eq!(writer.files[0], files[0], "the base was rewritten");
         assert_eq!(writer.files.len(), 2);
         assert_eq!(hits(&writer, "offline"), [root.join("sub/offline.txt")]);
+    }
+
+    /// Everything `writer` answers that reads the base: records, counts, and
+    /// ranked and streamed searches with and without filters.
+    fn answers(writer: &Writer) -> impl PartialEq + std::fmt::Debug + use<> {
+        use crate::search::filter::Filter;
+        let view = writer.owner.view.read().unwrap().clone();
+        let records: Vec<_> = by_path(writer).into_keys().collect();
+        for path in &records {
+            let id = view.resolve(path).unwrap();
+            assert_eq!(view.path(id).as_ref(), Some(path));
+        }
+        let ids: Vec<_> = view.records().map(|r| r.id).collect();
+        assert!(ids.is_sorted_by(|a, b| a < b), "records out of ID order");
+        let mut found = vec![];
+        for (text, filters) in [
+            ("file", vec![]),
+            ("file-1", vec![]),
+            ("", vec![Filter::Ext("pdf".into())]),
+            ("file", vec![Filter::Ext("pdf".into())]),
+        ] {
+            let query = super::super::ipc::Query {
+                text: text.into(),
+                filters,
+                limit: 1000,
+                ..Default::default()
+            };
+            let stop = AtomicBool::new(false);
+            let page =
+                super::super::query::search(&view, &query, &stop, &Default::default()).unwrap();
+            let mut streamed: Vec<_> = vec![];
+            super::super::query::stream(&view, &query, &stop, |batch| {
+                streamed.extend(batch.hits.into_iter().map(|h| h.path));
+                Ok(())
+            })
+            .unwrap();
+            let mut ranked: Vec<_> = page.hits.into_iter().map(|h| h.path).collect();
+            ranked.sort();
+            streamed.sort();
+            found.push((ranked, streamed));
+        }
+        // Small pages: which tier fills them decides where the search stops.
+        let mut pages = vec![];
+        for text in ["file", "file-1", "1", "e", "pdf", "moved"] {
+            for offset in [0, 3, 30] {
+                let query = super::super::ipc::Query {
+                    text: text.into(),
+                    limit: 3,
+                    offset,
+                    ..Default::default()
+                };
+                let page = super::super::query::search(
+                    &view,
+                    &query,
+                    &AtomicBool::new(false),
+                    &Default::default(),
+                )
+                .unwrap();
+                let hits: Vec<_> = page.hits.into_iter().map(|h| (h.tier, h.name)).collect();
+                pages.push((hits, page.more));
+            }
+        }
+        (
+            records,
+            writer.counts.clone(),
+            view.root_counts(),
+            found,
+            pages,
+        )
+    }
+
+    /// FIL-84: a base split into bounded segments answers exactly like a
+    /// whole one through deltas, a delta merge, a restart and a rebuild,
+    /// and its files are replaced and retired together.
+    #[test]
+    fn a_split_base_answers_like_a_whole_one() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().canonicalize().unwrap();
+        for dir in ["a/deep", "b", "gone/inner"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            for i in 0..12 {
+                let ext = if i % 3 == 0 { "pdf" } else { "txt" };
+                std::fs::write(root.join(dir).join(format!("file-{i}.{ext}")), b"x").unwrap();
+            }
+        }
+        let data = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut writers = data
+            .each_ref()
+            .map(|d| writer(d.path(), std::slice::from_ref(&root)));
+        // 6 directories, so 4 files fit in the base; 32 more take 4 parts.
+        writers[1].0.part_records = 10;
+        let step = |writers: &mut [(Writer, Receiver<BuildRequest>); 2], rebuild: bool| {
+            for (writer, build_rx) in writers.iter_mut() {
+                let mut request = start_reconcile(writer, build_rx, Scope::All);
+                if rebuild {
+                    request.delta_budget = None;
+                }
+                finish(writer, request);
+            }
+            let [(whole, _), (split, _)] = &*writers;
+            assert_eq!(answers(split), answers(whole));
+            assert_eq!(split.files.len(), whole.files.len() + split.parts);
+            let kept = std::fs::read_dir(&split.directory).unwrap().flatten();
+            let kept = kept
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .is_some_and(|e| e == "fx2" || e == "tmp")
+                })
+                .count();
+            assert_eq!(kept, split.files.len(), "stray segment files");
+        };
+        step(&mut writers, true);
+        assert_eq!((writers[0].0.parts, writers[1].0.parts), (0, 4));
+        let base = writers[1].0.files.clone();
+        let view = writers[1].0.owner.view.read().unwrap().clone();
+        assert!(view.segments().all(|s| s.len() <= 10));
+        drop(view);
+
+        // One delta over files of several parts, then enough to merge them.
+        // Replaced files go at once, not with the next build.
+        std::fs::remove_dir_all(root.join("gone")).unwrap();
+        std::fs::remove_file(root.join("b/file-3.pdf")).unwrap();
+        std::fs::write(root.join("a/deep/file-11.txt"), b"longer").unwrap();
+        std::fs::rename(root.join("b/file-1.txt"), root.join("a/file-moved.pdf")).unwrap();
+        step(&mut writers, false);
+        for i in 0..=MAX_DELTAS {
+            std::fs::write(root.join(format!("b/file-new{i}.pdf")), b"x").unwrap();
+            step(&mut writers, false);
+        }
+        let split = &writers[1].0;
+        assert!(split.files.len() < base.len() + MAX_DELTAS, "never merged");
+        assert_eq!(split.files[..base.len()], base, "the base was rewritten");
+
+        // A restart serves the same generation.
+        let before = answers(split);
+        let files = split.files.clone();
+        let [whole, (split, _)] = writers;
+        drop(split);
+        let mut split = writer(data[1].path(), std::slice::from_ref(&root));
+        split.0.part_records = 10;
+        assert_eq!((split.0.parts, &split.0.files), (4, &files));
+        assert_eq!(answers(&split.0), before);
+
+        let mut writers = [whole, split];
+        step(&mut writers, true);
+        assert!(writers[1].0.files.iter().all(|f| !base.contains(f)));
+        assert_eq!(writers[1].0.parts, 3);
     }
 
     /// At the delta limit a reconcile folds the deltas into one instead of

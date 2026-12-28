@@ -167,9 +167,13 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    if args.len() == 3 && args[0] == "compact-isolated" {
+    if (3..=4).contains(&args.len()) && args[0] == "compact-isolated" {
         let start = Instant::now();
-        filex::daemon::builder::compact_to(Path::new(&args[1]), Path::new(&args[2]))?;
+        filex::daemon::builder::compact_to(
+            Path::new(&args[1]),
+            Path::new(&args[2]),
+            args.get(3).map_or(Ok(0), |n| n.to_string_lossy().parse())?,
+        )?;
         println!(
             "{}",
             serde_json::json!({
@@ -209,6 +213,7 @@ fn main() -> Result<()> {
             roots: base.roots.clone(),
             epoch: base.sequence,
             base: std::sync::Arc::new(base),
+            parts: vec![],
             deltas: vec![],
             layers: vec![],
         };
@@ -223,11 +228,17 @@ fn main() -> Result<()> {
     }
     if args.len() != 2 {
         bail!(
-            "usage: filex-index-lab <analyze|literal|mapped|mixed|typing|magic|profile|blocks> SEGMENT; <compact|compact-isolated|verify> INPUT OUTPUT; build-json RECORDS OUTPUT"
+            "usage: filex-index-lab <analyze|literal|mapped|mixed|typing|magic|profile|blocks> SEGMENT; <compact|verify> INPUT OUTPUT; compact-isolated INPUT OUTPUT [PART_RECORDS]; build-json RECORDS OUTPUT"
         );
     }
     let load_start = Instant::now();
     let index = unsafe { Segment::open(Path::new(&args[1]))? };
+    // A split base's parts sit beside it, as `compact-isolated` leaves them.
+    let parts = (1..)
+        .map(|n| filex::daemon::builder::lab_part(Path::new(&args[1]), n))
+        .take_while(|path| path.exists())
+        .map(|path| Ok(std::sync::Arc::new(unsafe { Segment::open(&path)? })))
+        .collect::<Result<Vec<_>>>()?;
     let load_seconds = load_start.elapsed().as_secs_f64();
     if args[0] == "magic" {
         use filex::{
@@ -240,6 +251,7 @@ fn main() -> Result<()> {
             roots: index.roots.clone(),
             epoch: index.sequence,
             base: Arc::new(index),
+            parts: parts.clone(),
             deltas: vec![],
             layers: vec![],
         };
@@ -388,6 +400,7 @@ fn main() -> Result<()> {
             roots: index.roots.clone(),
             epoch: index.sequence,
             base: std::sync::Arc::new(index),
+            parts: parts.clone(),
             deltas: vec![],
             layers: vec![],
         };

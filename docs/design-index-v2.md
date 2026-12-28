@@ -761,8 +761,14 @@ tradeoff, not a claim that construction has the same memory cost as searching.
 Low-memory and larger-corpus qualification remains a release requirement; partial
 compaction is the next architectural step if the absolute budget is exceeded.
 FIL-84 cut construction memory by about 40% first (flat name arrays, columns
-packed before the name index is built; see index-compact.md), so partial
-compaction is only needed for corpora well beyond the two-million-entry target.
+packed before the name index is built; see index-compact.md), then split large
+bases: over 1,000,000 records the worker writes the base as several segments, one
+at a time, so its peak follows that limit and not the number of files. The first
+holds every directory and stands alone; the parts hold files only, no ID twice,
+and count as one level under the deltas. The manifest lists them first in
+`deltas`, with their number in `parts`, so an older daemon still serves them
+correctly. Ranked search goes tier by tier across the parts. A merge still
+rewrites every part. Indexes up to the limit are unchanged.
 The 250 MiB warm-daemon target remains unchanged.
 
 The September 12–13 cleanup moves segment construction into a disposable child
