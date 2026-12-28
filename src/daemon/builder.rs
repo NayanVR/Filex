@@ -3,7 +3,10 @@
 //! The owner assigns file IDs and spools records. The worker sorts and builds
 //! the segment, then exits, returning all construction allocations to the OS.
 //! Only the catalog writer can publish the completed file in a manifest.
-use super::view::View;
+use super::{
+    source::{IndexSource, Scan},
+    view::View,
+};
 use crate::{
     catalog::{
         segment::{Identity, Record, Root, Segment, raw_name},
@@ -163,6 +166,7 @@ pub(super) struct BuildRequest {
     pub directory: PathBuf,
     pub next: Arc<AtomicU64>,
     pub progress: Arc<super::progress::WalkProgress>,
+    pub source: Arc<dyn IndexSource>,
     /// A [`Mode::Reconcile`] may come back as a delta of at most this many
     /// entries (records plus tombstones) instead of a new base; `None`
     /// always builds a base.
@@ -537,31 +541,27 @@ fn walk_plans(
         emit(record)
     };
     let mut skipped = 0;
+    let mut scan = |root: &Root, under: Option<(&Path, u64)>| -> Result<()> {
+        skipped += request.source.enumerate(
+            Scan {
+                root,
+                under,
+                excluded: &request.directory,
+                filter: &request.filter,
+            },
+            &mut |path, parent, identity| allocate(root.id, path, parent, identity),
+            &mut emit,
+            stop,
+        )?;
+        Ok(())
+    };
     for root in view.roots.iter() {
         match plans.get(&root.id) {
             None => {}
-            Some(None) => {
-                skipped += ingest::walk(
-                    root,
-                    &request.directory,
-                    &request.filter,
-                    |path, parent, identity| allocate(root.id, path, parent, identity),
-                    &mut emit,
-                    stop,
-                )?;
-            }
+            Some(None) => scan(root, None)?,
             Some(Some(starts)) => {
                 for (dir, id) in starts {
-                    skipped += ingest::walk_under(
-                        root,
-                        dir,
-                        *id,
-                        &request.directory,
-                        &request.filter,
-                        |path, parent, identity| allocate(root.id, path, parent, identity),
-                        &mut emit,
-                        stop,
-                    )?;
+                    scan(root, Some((dir, *id)))?;
                 }
             }
         }
@@ -1226,6 +1226,7 @@ pub fn compact_view_to(view: Arc<View>, output: &Path) -> Result<Segment> {
                 .to_owned(),
             next: Arc::new(AtomicU64::new(0)),
             progress: Default::default(),
+            source: Arc::new(super::source::LocalSource),
             delta_budget: None,
             merge_deltas: false,
         },
@@ -1243,6 +1244,7 @@ pub fn compact_view_to(view: Arc<View>, output: &Path) -> Result<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::source::LocalSource;
 
     #[test]
     fn binary_spool_preserves_native_bytes_and_rejects_every_truncation() {
@@ -1429,6 +1431,7 @@ mod tests {
             directory: data.clone(),
             next: Arc::new(AtomicU64::new(1)),
             progress: Default::default(),
+            source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
         };
@@ -1467,6 +1470,7 @@ mod tests {
             directory: data.to_path_buf(),
             next: next.clone(),
             progress: Default::default(),
+            source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
         };
@@ -1531,6 +1535,7 @@ mod tests {
             directory: data.path().to_path_buf(),
             next: Arc::new(AtomicU64::new(10)),
             progress: Default::default(),
+            source: Arc::new(LocalSource),
             delta_budget: None,
             merge_deltas: false,
         };
@@ -1832,6 +1837,7 @@ mod tests {
                 directory: data.to_path_buf(),
                 next: Arc::new(AtomicU64::new(next)),
                 progress: Default::default(),
+                source: Arc::new(LocalSource),
                 delta_budget: budget,
                 merge_deltas: false,
             },
@@ -2323,6 +2329,7 @@ mod tests {
                 directory: data.path().to_path_buf(),
                 next: Arc::new(AtomicU64::new(next.load(Ordering::Relaxed))),
                 progress: Default::default(),
+                source: Arc::new(LocalSource),
                 delta_budget: Some(1000),
                 merge_deltas: false,
             };
@@ -2489,6 +2496,7 @@ mod tests {
                 directory: data.path().to_path_buf(),
                 next: next.clone(),
                 progress: Default::default(),
+                source: Arc::new(LocalSource),
                 delta_budget: None,
                 merge_deltas: false,
             };

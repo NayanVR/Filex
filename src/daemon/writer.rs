@@ -5,6 +5,7 @@ use super::{
     changes::{apply, new_trees, normalize_batch},
     ipc::{RootStatus, Status},
     recovery,
+    source::IndexSource,
     view::{Overlay, View},
 };
 use crate::{
@@ -173,8 +174,12 @@ pub struct Handle {
     pub commands: SyncSender<Command>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
-pub(crate) fn start(directory: &Path, configured: Vec<PathBuf>) -> Result<Handle> {
-    let (writer, commands, build_rx) = open(directory, configured)?;
+pub(super) fn start(
+    directory: &Path,
+    configured: Vec<PathBuf>,
+    source: Arc<dyn IndexSource>,
+) -> Result<Handle> {
+    let (writer, commands, build_rx) = open(directory, configured, source)?;
     let shared = writer.owner.clone();
     let worker_commands = commands.clone();
     let worker_stop = shared.stop.clone();
@@ -183,6 +188,9 @@ pub(crate) fn start(directory: &Path, configured: Vec<PathBuf>) -> Result<Handle
         .spawn(move || {
             while let Ok(request) = build_rx.recv() {
                 let result = builder::build(request, &worker_stop);
+                // A walk's dictionaries can reach hundreds of MiB; without
+                // this the allocator keeps them for good (FIL-85).
+                crate::catalog::storage::release_unused_memory();
                 if worker_commands.send(Command::Built(result)).is_err() {
                     break;
                 }
@@ -203,6 +211,7 @@ pub(crate) fn start(directory: &Path, configured: Vec<PathBuf>) -> Result<Handle
 fn open(
     directory: &Path,
     configured: Vec<PathBuf>,
+    source: Arc<dyn IndexSource>,
 ) -> Result<(Writer, SyncSender<Command>, Receiver<BuildRequest>)> {
     std::fs::create_dir_all(directory)?;
     let canonical_directory = directory.canonicalize()?;
@@ -260,6 +269,7 @@ fn open(
     let writer = Writer {
         owner: shared,
         directory,
+        source,
         next,
         rx,
         build_tx,
@@ -296,6 +306,7 @@ fn open(
 struct Writer {
     owner: Arc<Shared>,
     directory: PathBuf,
+    source: Arc<dyn IndexSource>,
     next: Arc<AtomicU64>,
     rx: Receiver<Command>,
     build_tx: SyncSender<BuildRequest>,
@@ -468,6 +479,7 @@ impl Writer {
                     directory: self.directory.clone(),
                     next: self.next.clone(),
                     progress: self.owner.progress.clone(),
+                    source: self.source.clone(),
                 })
                 .is_ok()
             {
@@ -1035,6 +1047,7 @@ impl Drop for Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::source::LocalSource;
 
     #[derive(Debug, Default, PartialEq)]
     struct Builds {
@@ -1318,7 +1331,12 @@ mod tests {
         );
         std::fs::write(a.join("a1"), b"x").unwrap();
         std::fs::write(b.join("b1"), b"x").unwrap();
-        let handle = start(data.path(), vec![a.clone(), b.clone()]).unwrap();
+        let handle = start(
+            data.path(),
+            vec![a.clone(), b.clone()],
+            Arc::new(LocalSource),
+        )
+        .unwrap();
         let shared = &handle.shared;
         let has = |p: &Path| shared.view.read().unwrap().resolve(p).is_some();
         let building = || shared.status.read().unwrap().building;
@@ -1376,7 +1394,7 @@ mod tests {
         assert!(touching(&roots, &out).next().is_none());
 
         std::fs::write(a.join("a1"), b"x").unwrap();
-        let handle = start(data.path(), vec![a.clone()]).unwrap();
+        let handle = start(data.path(), vec![a.clone()], Arc::new(LocalSource)).unwrap();
         let shared = &handle.shared;
         let has = |p: &Path| shared.view.read().unwrap().resolve(p).is_some();
         let building = || shared.status.read().unwrap().building;
@@ -1418,7 +1436,7 @@ mod tests {
         std::fs::create_dir(root.join("skipme")).unwrap();
         std::fs::write(root.join("skipme/hidden.txt"), b"x").unwrap();
         std::fs::write(root.join("kept.txt"), b"x").unwrap();
-        let handle = start(data.path(), vec![root.clone()]).unwrap();
+        let handle = start(data.path(), vec![root.clone()], Arc::new(LocalSource)).unwrap();
         *handle.shared.filter.write().unwrap() =
             ingest::IndexFilter::from_settings(&crate::settings::Settings {
                 exclude_dev_folders: true,
@@ -1479,7 +1497,8 @@ mod tests {
     /// A writer over a fresh catalog in `data`, with no builder or writer
     /// thread: requests it sends wait in the returned receiver.
     fn writer(data: &Path, roots: &[PathBuf]) -> (Writer, Receiver<BuildRequest>) {
-        let (writer, _commands, build_rx) = open(data, roots.to_vec()).unwrap();
+        let (writer, _commands, build_rx) =
+            open(data, roots.to_vec(), Arc::new(LocalSource)).unwrap();
         (writer, build_rx)
     }
 

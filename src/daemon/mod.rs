@@ -9,6 +9,7 @@ mod changes;
 mod executable;
 mod progress;
 mod recovery;
+mod source;
 mod watch;
 mod writer;
 

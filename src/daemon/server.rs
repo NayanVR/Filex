@@ -8,7 +8,7 @@
 use super::{
     ipc::{self, BUSY, Command, Endpoint, Query, Request, Response, VERSION},
     query,
-    watch::RootWatches,
+    source::{IndexSource, LocalSource, WatchedRoots},
     writer,
 };
 use crate::ingest::IndexFilter;
@@ -59,7 +59,7 @@ struct Job {
 struct Control {
     shared: Arc<writer::Shared>,
     commands: SyncSender<writer::Command>,
-    watches: RootWatches,
+    watches: Box<dyn WatchedRoots>,
     filter: Arc<RwLock<IndexFilter>>,
     token: String,
     jobs: SyncSender<Job>,
@@ -79,7 +79,7 @@ struct Control {
 impl Control {
     fn new(
         handle: &writer::Handle,
-        watches: RootWatches,
+        watches: Box<dyn WatchedRoots>,
         token: String,
         jobs: SyncSender<Job>,
         streams: SyncSender<Job>,
@@ -119,8 +119,9 @@ pub fn run(directory: &Path, roots: Vec<PathBuf>, stop: Arc<AtomicBool>) -> Resu
         token: new_token()?,
     };
     let endpoint_path = publish_endpoint(directory, &endpoint)?;
+    let source: Arc<dyn IndexSource> = Arc::new(LocalSource);
     let started = while_loading(&listener, &endpoint, directory, &stop, || {
-        writer::start(directory, roots)
+        writer::start(directory, roots, source.clone())
     });
     let handle = match started {
         Ok(handle) => handle,
@@ -131,7 +132,7 @@ pub fn run(directory: &Path, roots: Vec<PathBuf>, stop: Arc<AtomicBool>) -> Resu
     };
     let filter = handle.shared.filter.clone();
     let handler = watch_handler(&handle, filter.clone(), directory.canonicalize()?);
-    let watches = RootWatches::new(Arc::new(handler), filter)?;
+    let watches = source.watch(Arc::new(handler), filter)?;
     let (jobs, interactive) = mpsc::sync_channel::<Job>(16);
     let (streams, exhaustive) = mpsc::sync_channel::<Job>(4);
     let control = Arc::new(Control::new(
@@ -1114,9 +1115,9 @@ mod tests {
     /// A `Control` over a writer with no roots. Keep the handle and both
     /// receivers alive for as long as the control is used.
     fn test_control(dir: &Path) -> (Arc<Control>, writer::Handle, [Receiver<Job>; 2]) {
-        let handle = writer::start(dir, Vec::new()).unwrap();
+        let handle = writer::start(dir, Vec::new(), Arc::new(LocalSource)).unwrap();
         let filter = Arc::new(RwLock::new(IndexFilter::default()));
-        let watches = RootWatches::new(Arc::new(|_| {}), filter).unwrap();
+        let watches = LocalSource.watch(Arc::new(|_| {}), filter).unwrap();
         let (jobs, interactive) = mpsc::sync_channel(16);
         let (streams, exhaustive) = mpsc::sync_channel(4);
         let stop = Arc::new(AtomicBool::new(false));
@@ -1209,7 +1210,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tree = tempfile::tempdir().unwrap();
         let root = tree.path().canonicalize().unwrap();
-        let handle = writer::start(dir.path(), vec![root.clone()]).unwrap();
+        let handle = writer::start(dir.path(), vec![root.clone()], Arc::new(LocalSource)).unwrap();
         let shared = handle.shared.clone();
         let handler = watch_handler(
             &handle,
