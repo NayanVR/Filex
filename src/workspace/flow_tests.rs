@@ -491,6 +491,47 @@ mod pictures {
     }
 }
 
+/// The path bar edits the path wherever it is clicked, except on a parent
+/// folder's name, which opens that folder.
+#[gpui::test]
+fn clicking_the_path_bar_edits_it(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&["docs/a.txt"]);
+    let (workspace, cx) = open(&home, cx);
+    let click = |at: Point<Pixels>, cx: &mut VisualTestContext| {
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let editing = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let input = workspace.read(cx).path_input.clone();
+            input.focus_handle(cx).is_focused(window)
+        })
+    };
+    workspace.update(cx, |ws, cx| {
+        ws.user_dirs.insert("home", home.clone());
+        ws.navigate(home.join("docs"), NavVia::Other, cx);
+    });
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("location-field").unwrap();
+    let inset = gpui::point(px(4.), px(4.));
+    // The empty run after the names, and the very corners.
+    for at in [
+        gpui::point(bar.right() - px(40.), bar.center().y),
+        bar.origin + inset,
+        bar.bottom_right() - inset,
+    ] {
+        assert!(!editing(cx));
+        click(at, cx);
+        assert!(editing(cx), "a click at {at:?} in {bar:?}");
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.cancel_path(window, cx)));
+        cx.run_until_parked();
+    }
+    let parent = cx.debug_bounds("crumb-0").unwrap();
+    click(parent.center(), cx);
+    assert!(!editing(cx));
+    workspace.read_with(cx, |ws, _| assert_eq!(ws.cwd, home));
+}
+
 /// A server in memory, signed in to and on screen.
 #[cfg(debug_assertions)]
 mod server {

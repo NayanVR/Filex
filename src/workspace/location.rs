@@ -200,9 +200,17 @@ impl Workspace {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = *cx.theme();
         let focused = self.path_input.focus_handle(cx).is_focused(window);
+        let editing = focused || self.path_error.is_some();
         ui::top_bar::field(&theme, focused, self.path_error.is_some())
             .id("location-field")
+            .debug_selector(|| "location-field".into())
             .key_context("PathInput")
+            // Anywhere but on a parent folder's crumb edits the path.
+            .when(!editing, |field| {
+                field.cursor_text().on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.focus_path(window, cx)),
+                )
+            })
             .flex_1()
             .min_w_0()
             .child(if self.path_loading {
@@ -217,7 +225,7 @@ impl Workspace {
                     .size(px(15.))
                     .into_any_element()
             })
-            .child(if focused || self.path_error.is_some() {
+            .child(if editing {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -225,8 +233,8 @@ impl Workspace {
                     .into_any_element()
             } else {
                 // At rest, breadcrumbs: each folder on the way is a click
-                // back to it, and the empty run after them edits the path
-                // as text. Ancestors shrink first; the folder you're in
+                // back to it, and the rest of the field edits the path as
+                // text. Ancestors shrink first; the folder you're in
                 // never does.
                 let trail = collapse(crumbs(&self.cwd, self.user_dirs.get("home")));
                 let last = trail.len().saturating_sub(1);
@@ -241,6 +249,7 @@ impl Workspace {
                     }
                     let crumb = div()
                         .id(("crumb", i))
+                        .debug_selector(move || format!("crumb-{i}"))
                         .px_1()
                         .rounded_sm()
                         .cursor_pointer()
@@ -257,6 +266,7 @@ impl Workspace {
                             .when(i + 1 != last, |c| c.flex_none())
                             .text_color(theme.text_dim)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
                                 // The folded middle ("…") opens the path
                                 // as text, where all of it can be read.
                                 if path.as_os_str().is_empty() {
@@ -271,13 +281,10 @@ impl Workspace {
                     div()
                         .id("location-edit")
                         .flex_1()
-                        .h_full()
+                        // Definite: `h_full` of a row that hugs its text is 0.
+                        .h(px(ui::top_bar::FIELD_HEIGHT - 2.))
                         .min_w(px(24.))
-                        .cursor_text()
-                        .tooltip(self.action_tip("Type a path", "location", cx))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.focus_path(window, cx)
-                        })),
+                        .tooltip(self.action_tip("Type a path", "location", cx)),
                 )
                 .into_any_element()
             })
