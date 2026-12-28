@@ -486,12 +486,18 @@ pub(super) fn pointer_left_app(window: &gpui::Window, position: gpui::Point<gpui
 }
 
 /// Whether the primary mouse button is still held (a drag in progress).
+#[cfg(target_os = "macos")]
+pub(super) fn primary_button_down() -> bool {
+    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0
+}
+
+/// See the macOS variant.
 #[cfg(target_os = "windows")]
 pub(super) fn primary_button_down() -> bool {
     super::shell_windows::primary_button_down()
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 pub(super) fn primary_button_down() -> bool {
     false
 }

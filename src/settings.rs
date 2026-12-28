@@ -108,6 +108,9 @@ pub struct Settings {
     pub favorites: Vec<PathBuf>,
     /// Ids of sidebar sections the user has collapsed (e.g. "recents").
     pub collapsed_sections: Vec<String>,
+    /// A shortcut that finds files from any app. Off by default: it takes that
+    /// shortcut from other apps and keeps Filex running without a window.
+    pub find_anywhere: bool,
     /// Consent for anonymous usage data and diagnostics (PostHog): product
     /// events, scrubbed error reports and performance measurements. On by
     /// default (opt-out). Events carry only typed numbers, booleans and fixed
@@ -208,6 +211,7 @@ impl Default for Settings {
             folder_icons: Default::default(),
             density: Density::Comfortable,
             transparency_effects: true,
+            find_anywhere: false,
             view: ViewMode::List,
             grid_zoom: 1,
             preview_open: false,

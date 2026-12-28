@@ -15,7 +15,7 @@ pub struct Shortcut {
 pub fn catalog() -> Vec<Shortcut> {
     let mac = cfg!(target_os = "macos");
     macro_rules! entry {
-        ($id:literal, $label:expr, $group:literal, $key:expr, $aliases:expr, $editor:expr, $action:expr) => {
+        ($id:expr, $label:expr, $group:literal, $key:expr, $aliases:expr, $editor:expr, $action:expr) => {
             Shortcut {
                 id: $id,
                 label: $label,
@@ -40,6 +40,15 @@ pub fn catalog() -> Vec<Shortcut> {
             },
             true,
             FocusSearch
+        ),
+        entry!(
+            anywhere::SHORTCUT,
+            "Find files from any app",
+            "Navigation",
+            if mac { "alt-shift-space" } else { "ctrl-alt-f" },
+            &[],
+            true,
+            FindFromAnywhere
         ),
         entry!(
             "magic",
@@ -452,6 +461,9 @@ pub fn validate(
     {
         return Err("This key is reserved for editing and navigation.".into());
     }
+    if id == anywhere::SHORTCUT {
+        anywhere::hotkey(&normalized)?;
+    }
     let specs = catalog();
     let Some(spec) = specs.iter().find(|s| s.id == id) else {
         return Err("Unknown shortcut.".into());
@@ -571,6 +583,17 @@ pub fn bindings(overrides: &BTreeMap<String, String>, cx: &App) -> Vec<KeyBindin
         search_input::ClearInput,
         Some("Workspace && !SearchInput && !PathInput && !Settings"),
     ));
+    let panel = Some(anywhere::KEY_CONTEXT);
+    output.push(KeyBinding::new("up", MenuPrev, panel));
+    output.push(KeyBinding::new("down", MenuNext, panel));
+    output.push(KeyBinding::new("enter", MenuConfirm, panel));
+    output.push(KeyBinding::new(anywhere::REVEAL_KEY, RevealFound, panel));
+    let quit = if cfg!(target_os = "macos") {
+        "cmd-q"
+    } else {
+        "ctrl-q"
+    };
+    output.push(KeyBinding::new(quit, Quit, panel));
     let dialog = Some(crate::ui::modal::KEY_CONTEXT);
     output.push(KeyBinding::new("tab", FocusNextField, dialog));
     output.push(KeyBinding::new("shift-tab", FocusPreviousField, dialog));

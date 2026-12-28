@@ -407,6 +407,19 @@ together (`src/workspace/shelf.rs`). It holds paths; nothing on disk changes
 until an action runs. Moved and deleted items leave it, renamed ones are
 followed. For the session only: it is empty after a restart.
 
+## Phase 2j — Find files from any app (first version 2026-12-29)
+
+A system-wide shortcut (⌥⇧Space on macOS, Ctrl+Alt+F elsewhere) opens a small
+search panel over whatever is in front: Enter opens a file, ⌘/Ctrl+Enter shows
+it in Filex, and a row can be dragged into another app
+(`src/workspace/anywhere.rs`). Off until switched on in Settings › Integration.
+
+- While on, Filex keeps running after its window closes; ⌘Q/Ctrl+Q quits it.
+  An update that installs on exit therefore waits for a real quit.
+- It doesn't start at login, so the shortcut works only once Filex has run.
+- Not offered on Wayland, which has no plain system-wide shortcut. No
+  drag-out on Linux. The panel opens on the main display only.
+
 ## Phase 3 — Future (unchanged, still out of scope)
 
 Semantic search / embeddings, content extraction (OCR, PDF), local ML

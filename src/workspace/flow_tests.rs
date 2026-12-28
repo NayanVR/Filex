@@ -299,7 +299,7 @@ fn every_settings_page_renders(cx: &mut TestAppContext) {
     let support = filex::shell_integration::support();
     assert_eq!(
         SettingsSection::Integration.available(),
-        support.default_explorer || support.dialogs || support.win_e
+        anywhere::supported() || support.default_explorer || support.dialogs || support.win_e
     );
 }
 
@@ -601,6 +601,73 @@ mod pictures {
 
     #[test]
     #[ignore = "writes pictures for a person to look at"]
+    fn find_anywhere() {
+        let mut studio = Studio::open();
+        let panel = studio
+            .cx
+            .open_window(size(px(640.), px(456.)), |window, cx| {
+                cx.new(|cx| anywhere::FindAnywhere::new(window, cx))
+            })
+            .unwrap();
+        let mut shoot = |name: &str, typed: &str, paths: &[&str]| {
+            for (theme, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+                panel
+                    .update(&mut studio.cx, |panel, _, cx| {
+                        cx.set_global(Theme::resolve(
+                            mode,
+                            WindowAppearance::Dark,
+                            AccentColor::Default,
+                        ));
+                        panel
+                            .input
+                            .update(cx, |input, cx| input.set_text(typed.to_owned(), cx));
+                        panel.arrivals = found(paths);
+                        cx.notify();
+                    })
+                    .unwrap();
+                studio.cx.run_until_parked();
+                panel
+                    .update(&mut studio.cx, |panel, _, _| panel.found = found(paths))
+                    .unwrap();
+                studio
+                    .cx
+                    .update_window(panel.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                let shot = studio.cx.capture_screenshot(panel.into()).unwrap();
+                studio
+                    .shots
+                    .push((format!("find-{name}-{theme}.png"), shot));
+            }
+        };
+        shoot(
+            "new",
+            "",
+            &[
+                "~/Downloads/Invoice-2026-12.pdf",
+                "~/Desktop/Screenshot 14.02.11.png",
+                "~/Movies/Exports/final-cut-v3.mp4",
+                "~/Downloads/brand-assets.zip",
+                "~/Documents/Lease renewal.docx",
+            ],
+        );
+        shoot(
+            "typed",
+            "invoice",
+            &[
+                "~/Documents/Invoices",
+                "~/Downloads/Invoice-2026-12.pdf",
+                "~/Documents/Invoices/Invoice-2026-11.pdf",
+                "~/Documents/Invoices/Invoice-2026-10.pdf",
+                "~/Documents/Client/Brand/invoice template.docx",
+                "~/Documents/Invoices/2025/Invoice-2025-12.pdf",
+                "~/Documents/Invoices/2025/Invoice-2025-11.pdf",
+                "~/Documents/Invoices/2025/Invoice-2025-10.pdf",
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
     fn tour() {
         let mut studio = Studio::open();
         studio.show(|ws, window, cx| {
@@ -852,6 +919,60 @@ fn a_dragged_file_can_be_dropped_on_the_empty_shelf(cx: &mut TestAppContext) {
         assert_eq!(ws.shelf.len(), 1, "{:?}", ws.shelf);
         assert_eq!(ws.shelf[0].path, home.join("a.txt"));
     });
+}
+
+/// The find-anywhere panel from the keyboard: arrows go round the list,
+/// Escape clears what was typed and then closes it, and with no window and no
+/// system shortcut held, that ends the app as before.
+#[gpui::test]
+fn the_find_panel_works_from_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::dark());
+        shortcuts::install(&Default::default(), cx);
+        assert!(!anywhere::stays_running(cx));
+        // Only the browsing process ever takes the shortcut.
+        let settings = filex::settings::Settings {
+            find_anywhere: true,
+            ..Default::default()
+        };
+        anywhere::sync(&settings, cx);
+        assert!(!anywhere::stays_running(cx));
+    });
+    let (panel, cx) = cx.add_window_view(anywhere::FindAnywhere::new);
+    panel.update(cx, |panel, cx| {
+        panel.arrivals = found(&["/in/a.pdf", "/in/b.pdf"]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let selected = |cx: &VisualTestContext| panel.read_with(cx, |panel, _| panel.selected);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx), 1);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx), 0);
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(cx), 1);
+    // The search itself waits for a pause in typing, so nothing is asked here.
+    cx.simulate_input("bill");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.input.read(cx).text(), "bill");
+        assert!(panel.rows(cx).is_empty() && panel.selected == 0);
+    });
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |panel, cx| assert_eq!(panel.rows(cx).len(), 2));
+    assert_eq!(cx.windows().len(), 1);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+fn found(paths: &[&str]) -> Vec<anywhere::Found> {
+    (paths.iter())
+        .map(|path| anywhere::Found {
+            path: path.into(),
+            is_dir: !path.contains('.'),
+            place: Path::new(path).parent().unwrap().display().to_string(),
+        })
+        .collect()
 }
 
 /// "Other Folder…" browses in Filex itself, not the system's dialog, and

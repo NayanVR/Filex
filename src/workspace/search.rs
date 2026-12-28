@@ -1120,7 +1120,7 @@ fn apply_plan(
 /// literal-only probe decides; on a hit `query` becomes the plain filename
 /// search and the phrases are offered as chips instead. Costs one extra
 /// daemon round trip, and only for queries that expanded.
-fn prefer_literal(
+pub(super) fn prefer_literal(
     client: &filex::daemon::ipc::Client,
     query: &mut filex::daemon::ipc::Query,
     (text, filters): (String, Vec<Filter>),

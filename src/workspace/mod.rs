@@ -75,6 +75,8 @@ actions!(
         OpenSelected,
         ToggleShortcuts,
         ToggleView,
+        FindFromAnywhere,
+        RevealFound,
         ZoomIn,
         ZoomOut,
         NewFolderHere,
@@ -859,6 +861,7 @@ struct Workspace {
 }
 
 mod analytics;
+mod anywhere;
 mod app;
 mod connect;
 mod delete_prompt;
@@ -1017,6 +1020,8 @@ impl Workspace {
                         let cwd = this.cwd.clone();
                         this.load_dir(&cwd, cx);
                     }
+                    let current = this.settings.read(cx).settings().clone();
+                    anywhere::sync(&current, cx);
                     this.apply_theme(cx);
                 }
             });

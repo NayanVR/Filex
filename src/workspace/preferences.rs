@@ -45,11 +45,15 @@ impl SettingsSection {
             Self::About => "icons/info.svg",
         }
     }
-    /// Whether the page has anything on it here: no integration exists on
-    /// macOS yet, and an empty page only disappoints.
+    /// Whether the page has anything on it here: an empty page only
+    /// disappoints.
     pub(super) fn available(self) -> bool {
         let support = filex::shell_integration::support();
-        self != Self::Integration || support.default_explorer || support.dialogs || support.win_e
+        self != Self::Integration
+            || anywhere::supported()
+            || support.default_explorer
+            || support.dialogs
+            || support.win_e
     }
     fn contains(self, id: &str) -> bool {
         match self {

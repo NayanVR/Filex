@@ -834,6 +834,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CopyAsPath, _window, cx| {
                 this.copy_as_path_action(cx);
             }))
+            .on_action(|_: &FindFromAnywhere, _window, cx| cx.defer(anywhere::toggle))
             .on_action(cx.listener(|this, _: &AddToShelf, _window, cx| {
                 this.add_selected_to_shelf(cx);
             }))

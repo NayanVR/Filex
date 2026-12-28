@@ -1,4 +1,5 @@
-//! Settings › Integration: the opt-in "default file explorer", "system
+//! Settings › Integration: finding files from any app (`anywhere`, a plain
+//! setting), and the opt-in "default file explorer", "system
 //! Open/Save dialogs" and Win+E switches. Their truth lives in the OS
 //! (registry on Windows, XDG files on Linux), not in the settings file, so
 //! every read and write goes
@@ -103,6 +104,33 @@ impl Workspace {
             ),
         ];
         let mut group = Vec::new();
+        if anywhere::supported() {
+            let settings = self.settings.read(cx).settings();
+            let on = settings.find_anywhere;
+            let keys = shortcuts::hint(anywhere::SHORTCUT, &settings.keyboard_shortcuts);
+            let description = match anywhere::problem(cx).filter(|_| on) {
+                Some(problem) => problem,
+                None => format!(
+                    "Press {keys} in any app to find a file, then open it or drag it out. \
+                     Filex keeps running when you close its window; {} quits it.",
+                    shortcuts::hint("quit", &settings.keyboard_shortcuts)
+                )
+                .into(),
+            };
+            group.push(
+                ui::settings_pane::toggle_row(
+                    theme,
+                    "find-anywhere",
+                    "Find files from any app",
+                    description,
+                    on,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_settings(cx, |s| s.find_anywhere = !s.find_anywhere);
+                }))
+                .into_any_element(),
+            );
+        }
         for (which, supported, on, id, title, description) in rows {
             if !supported {
                 continue;

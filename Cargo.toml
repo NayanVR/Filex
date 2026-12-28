@@ -23,7 +23,7 @@ index-v2-lab = []
 app = [
   "dep:gpui", "dep:gpui_platform", "dep:futures", "dep:image", "dep:resvg", "dep:ureq",
   "dep:objc2", "dep:objc2-app-kit", "dep:objc2-quick-look-ui",
-  "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey", "remote",
+  "dep:global-hotkey", "dep:raw-window-handle", "dep:windows-core", "dep:zbus", "updater", "hotkey", "remote",
   "windows/Win32_Graphics_Gdi", "windows/Win32_System_Com",
   "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Ole",
   "windows/Win32_System_JobObjects", "windows/Win32_System_SystemServices",
@@ -117,6 +117,8 @@ futures = { version = "0.3.32", optional = true }
 gpui = { version = "=0.3.0", optional = true }
 gpui_platform = { version = "=0.3.0", optional = true, features = ["font-kit", "wayland", "x11"] }
 image = { version = "0.25", optional = true }
+# The opt-in system-wide "find a file" shortcut, which GPUI has no API for.
+global-hotkey = { version = "0.11", optional = true }
 resvg = { version = "0.45.1", default-features = false, optional = true }
 # HTTP for update checks and, with `analytics`, the PostHog transport
 # (UI process only; the daemon has no external network transport).
