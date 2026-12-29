@@ -263,9 +263,19 @@ mod tests {
         entries.iter().map(|entry| entry.name.as_str()).collect()
     }
 
-    /// A folder whose path has no hidden part, unlike a temp folder's name.
+    /// A folder that isn't in a program's own area: its name isn't hidden,
+    /// unlike a temp folder's, and on Windows, where those are in `AppData`,
+    /// it is in the home folder.
     fn scratch() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::Builder::new().prefix("in").tempdir().unwrap();
+        let parent = if cfg!(windows) {
+            dirs::home_dir().unwrap()
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = tempfile::Builder::new()
+            .prefix("in")
+            .tempdir_in(parent)
+            .unwrap();
         let path = dir.path().canonicalize().unwrap();
         (dir, path)
     }
@@ -320,6 +330,7 @@ mod tests {
         let mut arrivals = Arrivals::new(since, &filed, vec![root]);
         arrivals.offer(&file);
         assert!(arrivals.finish().is_empty());
+        assert!(!is_machine_file(&file), "its age kept it out");
     }
 
     #[test]
