@@ -184,17 +184,28 @@ impl Registrar {
                 continue;
             }
             let dirs = watch_dirs(root, &path, filter);
-            watch_all(&mut state.lock().unwrap(), dirs, &self.handler);
+            let mut state = state.lock().unwrap();
+            // The root may have been removed while its folders were read.
+            if state.roots.contains(root) {
+                watch_all(&mut state, dirs, &self.handler);
+            }
         }
     }
 
     fn resync(&self, state: &Mutex<State>, filter: &IndexFilter) {
-        let roots = state.lock().unwrap().roots.clone();
-        let wanted: BTreeSet<PathBuf> = roots
-            .iter()
-            .flat_map(|root| watch_dirs(root, root, filter))
-            .collect();
-        let mut state = state.lock().unwrap();
+        let (wanted, mut state) = loop {
+            let roots = state.lock().unwrap().roots.clone();
+            let wanted: BTreeSet<PathBuf> = roots
+                .iter()
+                .flat_map(|root| watch_dirs(root, root, filter))
+                .collect();
+            let state = state.lock().unwrap();
+            // Roots added or removed while the folders were read would lose
+            // their watches, or get them back: read again.
+            if state.roots == roots {
+                break (wanted, state);
+            }
+        };
         let stale: Vec<_> = state.watched.difference(&wanted).cloned().collect();
         for path in stale {
             let _ = state.watcher.unwatch(&path);
