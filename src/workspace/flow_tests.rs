@@ -698,7 +698,8 @@ fn clicking_the_path_bar_edits_it(cx: &mut TestAppContext) {
         })
     };
     workspace.update(cx, |ws, cx| {
-        ws.user_dirs.insert("home", home.clone());
+        // Windows never starts the names at Home: have none do so.
+        ws.user_dirs = Default::default();
         ws.navigate(home.join("docs"), NavVia::Other, cx);
     });
     cx.run_until_parked();
@@ -716,7 +717,9 @@ fn clicking_the_path_bar_edits_it(cx: &mut TestAppContext) {
         cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.cancel_path(window, cx)));
         cx.run_until_parked();
     }
-    let parent = cx.debug_bounds("crumb-0").unwrap();
+    // The drive, "…", the parent, and the folder itself.
+    assert!(cx.debug_bounds("crumb-4").is_none());
+    let parent = cx.debug_bounds("crumb-2").unwrap();
     click(parent.center(), cx);
     assert!(!editing(cx));
     workspace.read_with(cx, |ws, _| assert_eq!(ws.cwd, home));
