@@ -2,7 +2,7 @@
 use super::*;
 impl Workspace {
     pub(super) fn add_current_folder(&mut self, cx: &mut Context<Self>) {
-        if self.at_this_pc() {
+        if self.at_page() {
             self.notice = Some("open a drive or folder to add it".into());
             cx.notify();
             return;

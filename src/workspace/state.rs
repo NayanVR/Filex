@@ -71,6 +71,11 @@ pub(super) enum MenuTarget {
     Favorite { path: PathBuf },
     /// Icon choices for one folder, opened from its context menu.
     FolderIcon { path: PathBuf },
+    /// Folders to put new files in, from the Just in page.
+    Filing {
+        paths: Vec<PathBuf>,
+        folders: Vec<PathBuf>,
+    },
     /// A drive in the sidebar or on This PC.
     Drive { path: PathBuf, network: bool },
 }

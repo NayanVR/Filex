@@ -382,6 +382,44 @@ Integration. This deliberately opens two pieces of Phase 3's "shell
 integration"; Explorer plugins stay out. Design, limits and per-OS plan:
 **docs/design-default-explorer.md**.
 
+## Phase 2h — Just in (first version 2026-12-28)
+
+A page in the sidebar listing the files that arrived in the last week,
+anywhere, until each is moved or told to stay. Rule-based, from the index:
+`src/just_in.rs` says what counts, `src/workspace/just_in.rs` is the page.
+
+- Counts a file as new by its creation time, so a file moved in or unpacked
+  with an old date is missed. macOS has a "date added" that would fix this.
+- Skips source checkouts, folders that are themselves new (unpacked archives,
+  package downloads), app data, and, outside Downloads, Desktop and home,
+  code and unknown file types.
+- Suggests a folder for a file once files alike (shared words in the name, same
+  type) went there (`src/habits.rs`): two of the last five alike, or four of
+  five when only the type matches. Learned from moves made in Filex only, kept
+  as words, type and folder in `habits.json`. Enter accepts; "Put N Away" takes
+  every suggestion as one undoable action.
+
+## Phase 2i — The shelf (first version 2026-12-29)
+
+Files gathered from any folder (drag, S, or "Add to Shelf"), kept in a bar at
+the bottom while browsing on, then moved, copied, zipped, shared or dragged out
+together (`src/workspace/shelf.rs`). It holds paths; nothing on disk changes
+until an action runs. Moved and deleted items leave it, renamed ones are
+followed. For the session only: it is empty after a restart.
+
+## Phase 2j — Find files from any app (first version 2026-12-29)
+
+A system-wide shortcut (⌥⇧Space on macOS, Ctrl+Alt+F elsewhere) opens a small
+search panel over whatever is in front: Enter opens a file, ⌘/Ctrl+Enter shows
+it in Filex, and a row can be dragged into another app
+(`src/workspace/anywhere.rs`). Off until switched on in Settings › Integration.
+
+- While on, Filex keeps running after its window closes; ⌘Q/Ctrl+Q quits it.
+  An update that installs on exit therefore waits for a real quit.
+- It doesn't start at login, so the shortcut works only once Filex has run.
+- Not offered on Wayland, which has no plain system-wide shortcut. No
+  drag-out on Linux. The panel opens on the main display only.
+
 ## Phase 3 — Future (unchanged, still out of scope)
 
 Semantic search / embeddings, content extraction (OCR, PDF), local ML

@@ -176,6 +176,18 @@ fill now reads as dated. Filex gets there without a translucent window:
 | Text field frame | `top_bar::field(theme, focused, error)` |
 | Window caption buttons | `window_controls::caption_buttons` |
 
+**Settings pages** (`ui::settings_pane`, redone 2026-12-28): `navigation`
+beside `content` (a pinned title over a scrolling `page`). A page is a stack
+of `group`s: raised `stripe` surfaces with hairlines between rows, never
+darker than the page. Rows are `toggle_row`, `action_row` (any control on
+the right) or `item_row` (a folder with its path). A description is there
+only when it says something the label doesn't. A page with nothing to offer
+on this OS leaves the navigation (`SettingsSection::available`).
+
+**Looking at the UI without running it:** `FILEX_SHOTS=<folder> cargo test
+--bin filex pictures:: -- --ignored` draws every Settings page in
+each theme, and the tour, offscreen (macOS). Copy it for other screens.
+
 **Button variants:** `Primary` (accent fill, the Enter-key choice),
 `Secondary` (a filled `control` surface with a `control_border` edge),
 `Danger` (`danger` fill with `on_danger` ink, for actions that lose data:
@@ -190,7 +202,7 @@ dialogs, `modal::button` takes a `Variant` and a 96px minimum width.
 editors). **Icon sizes:** `Large` 30/18 (toolbar), `Medium` 24/16 (tab
 strip), `Small` 20/12 (inline ✕).
 
-Feature-specific controls (settings `switch`, magic-mode `checkbox`,
+Feature-specific controls (settings `Switch`, magic-mode `checkbox`,
 `filter_chip`, `tag_chip`, `magic_toggle`, `shortcut_button`) stay in
 their feature module until a second feature needs them. Then they move
 here.

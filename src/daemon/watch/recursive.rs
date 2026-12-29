@@ -157,11 +157,16 @@ fn run_registrar(
         }
         attempt.extend(rearm.take_due(now));
         for root in attempt {
-            if !live.contains(&root) {
+            // Held while watching: a root removed since `live` was read must
+            // not come back.
+            let current = roots.lock().unwrap();
+            if !current.contains(&root) {
                 rearm.succeeded(&root);
                 continue;
             }
-            match watch(&root) {
+            let result = watch(&root);
+            drop(current);
+            match result {
                 Ok(()) => {
                     if rearm.succeeded(&root) {
                         handler(Ok(rescan().add_path(root)));
@@ -301,6 +306,26 @@ mod tests {
         assert_eq!(*watched.lock().unwrap(), [root]);
 
         drop(callback);
+        registrar.join().unwrap();
+    }
+
+    /// Regression: a root removed while a resync was under way was watched
+    /// again, for good.
+    #[test]
+    fn a_root_cannot_be_removed_while_it_is_rewatched() {
+        let root = PathBuf::from("/data/root");
+        let roots = Arc::new(Mutex::new(vec![root]));
+        let shared = roots.clone();
+        let (removable_tx, removable) = mpsc::channel();
+        let (requests, rx) = mpsc::channel();
+        let registrar = spawn_registrar(rx, roots, Arc::new(|_| {}), move |_: &Path| {
+            let _ = removable_tx.send(shared.try_lock().is_ok());
+            Ok(())
+        })
+        .unwrap();
+        requests.send(Request::Resync).unwrap();
+        assert!(!removable.recv_timeout(Duration::from_secs(5)).unwrap());
+        drop(requests);
         registrar.join().unwrap();
     }
 

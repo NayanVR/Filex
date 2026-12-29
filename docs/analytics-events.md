@@ -260,7 +260,7 @@ A context menu command.
 | Property | Type | Meaning |
 |---|---|---|
 | `command` | id | `context_menu::Command::id`. |
-| `target` | entry \| search_result \| favorite \| folder_icon \| network_drive \| drive \| background |  |
+| `target` | entry \| search_result \| favorite \| folder_icon \| network_drive \| drive \| just_in \| background |  |
 | `selected` | int |  |
 
 ## `toolbar_button_clicked`
@@ -326,7 +326,7 @@ A small affordance was used.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `feature` | quick_look \| drag_out \| settings_opened \| sidebar_tag_search \| tag_removed \| analytics_enabled |  |
+| `feature` | quick_look \| drag_out \| shelf \| find_anywhere \| settings_opened \| sidebar_tag_search \| tag_removed \| analytics_enabled |  |
 | `items` | int? | Items involved, where it applies. |
 
 ## `setting_changed`
@@ -335,7 +335,7 @@ A setting changed.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| group_by \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
+| `setting` | theme \| accent \| view \| density \| sort_by \| sort_ascending \| dirs_first \| group_by \| grid_zoom \| preview_open \| show_hidden \| index_system \| exclude_dev \| confirm_delete \| delete_to_trash \| thumbnails \| transparency \| find_anywhere \| roots \| favorites \| excluded_names \| folder_icons \| custom_shortcuts \| collapsed_sections |  |
 | `value` | id \| bool \| int (list length) |  |
 
 ## `onboarding_step`

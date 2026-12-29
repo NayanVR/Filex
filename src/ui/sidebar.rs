@@ -190,6 +190,23 @@ pub fn sidebar_item(
         .child(sidebar_label(label))
 }
 
+/// How many things wait behind a [`sidebar_item`], at its trailing edge.
+/// Laid over the row, whose label takes the full width.
+pub fn count_badge(theme: &Theme, count: impl Into<SharedString>) -> Div {
+    super::list_row::tabular(
+        div()
+            .absolute()
+            .right(px(8.))
+            .top_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(theme.accent)
+            .child(count.into()),
+    )
+}
+
 /// A single-line, ellipsis-truncated label for a [`sidebar_row`]. Uses an
 /// explicit [`LABEL_WIDTH`] (not `flex_1`) because gpui only paints the …
 /// against a definite width, and a nested sidebar row doesn't hand one

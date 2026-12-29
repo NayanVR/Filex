@@ -72,6 +72,7 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("download"),
     icon!("settings"),
     icon!("shield"),
+    icon!("stack"),
     icon!("search"),
     icon!("chevron-left"),
     icon!("chevron-right"),
@@ -136,6 +137,7 @@ const ICONS: &[(&str, &[u8])] = &[
     symbol!("clock"),
     symbol!("star"),
     symbol!("trash"),
+    symbol!("tray"),
 ];
 
 /// Serves the embedded [`ICONS`]. Registered via

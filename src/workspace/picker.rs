@@ -1,4 +1,7 @@
-//! Picker mode (`filex --pick`): the normal browser and search in a window
+//! Picker mode: choosing files or a folder in the normal browser and search.
+//! The Just in page uses it in place to ask where files go ([`Filing`]).
+//!
+//! The rest is about `filex --pick`: the normal browser and search in a window
 //! that answers another app's Open / Save / Select Folder request.
 //!
 //! The request arrives as JSON on stdin and exactly one answer leaves on
@@ -33,7 +36,16 @@ fn picker_mode(mode: PickMode) -> ev::PickerMode {
     }
 }
 
+/// The folder is for Filex's own use: where to move `paths`, asked from the
+/// Just in page. The browser goes back there, and `history` with it.
+pub(super) struct Filing {
+    paths: Vec<PathBuf>,
+    history: (Vec<PathBuf>, Vec<PathBuf>),
+}
+
 pub(super) struct PickerState {
+    /// `None` answers another app.
+    pub(super) filing: Option<Filing>,
     pub(super) request: PickRequest,
     pub(super) filter_index: usize,
     /// The file-name box (Save only).
@@ -169,6 +181,7 @@ impl Workspace {
             .min(request.filters.len().saturating_sub(1));
         let start = request.folder.clone().unwrap_or_else(|| self.cwd.clone());
         self.picker = Some(PickerState {
+            filing: None,
             request,
             filter_index,
             name_input,
@@ -177,6 +190,56 @@ impl Workspace {
             filter_menu: None,
         });
         self.load_dir(&start, cx);
+    }
+
+    /// Browse for a folder to move `paths` into, in this window.
+    pub(super) fn pick_filing_folder(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let title = match &paths[..] {
+            [one] => {
+                let name = one.file_name().unwrap_or_default().to_string_lossy();
+                format!("Move “{name}”")
+            }
+            many => format!("Move {} files", many.len()),
+        };
+        let request = PickRequest {
+            version: filex::picker::PROTOCOL_VERSION,
+            mode: PickMode::PickFolder,
+            multiple: false,
+            title: Some(title),
+            ok_label: Some("Move Here".into()),
+            folder: self.user_dirs.get("home").map(Path::to_path_buf),
+            file_name: None,
+            filters: Vec::new(),
+            filter_index: 0,
+            default_extension: None,
+            confirm_overwrite: false,
+            owner: None,
+        };
+        let history = (self.history_back.clone(), self.history_forward.clone());
+        self.history_back.push(self.cwd.clone());
+        self.enter_picker(request, cx);
+        if let Some(picker) = &mut self.picker {
+            picker.filing = Some(Filing { paths, history });
+        }
+    }
+
+    /// Put the Just in page back after [`Self::pick_filing_folder`], with the
+    /// same files selected, and hand them over. `None` when another app is
+    /// asking, or nobody is. Switching tabs ends the question too.
+    pub(super) fn end_filing_pick(&mut self, cx: &mut Context<Self>) -> Option<Vec<PathBuf>> {
+        let picker = self.picker.take_if(|picker| picker.filing.is_some())?;
+        let Filing { paths, history } = picker.filing?;
+        self.clear_search(cx);
+        self.load_dir(&filex::just_in::location(), cx);
+        (self.history_back, self.history_forward) = history;
+        self.selection.clear();
+        for ix in 0..self.entries.len() {
+            if paths.contains(&self.entries[ix].path) {
+                self.selection.toggle(ix);
+            }
+        }
+        cx.notify();
+        Some(paths)
     }
 
     /// Where keyboard focus starts: the file-name box for Save (Enter
@@ -323,7 +386,7 @@ impl Workspace {
             .as_ref()
             .map(|input| input.read(cx).text().to_string())
             .unwrap_or_default();
-        if filex::drives::is_this_pc(&self.cwd) && !Path::new(typed.trim()).is_absolute() {
+        if filex::drives::is_page(&self.cwd) && !Path::new(typed.trim()).is_absolute() {
             return Confirm::Error("Open a folder to save into.".into());
         }
         let path = match resolve_save_path(&self.cwd, &typed, &picker.request, picker.filter_index)
@@ -380,6 +443,12 @@ impl Workspace {
     }
 
     fn picker_finish(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(files) = self.end_filing_pick(cx) {
+            if let Some(folder) = paths.into_iter().next() {
+                self.file_into(folder, files, cx);
+            }
+            return;
+        }
         if paths.iter().any(|path| is_remote(path)) {
             if let Some(picker) = &mut self.picker {
                 picker.error = Some(
@@ -399,6 +468,9 @@ impl Workspace {
     }
 
     pub(super) fn picker_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.end_filing_pick(cx).is_some() {
+            return;
+        }
         respond(&PickResponse::Cancelled);
         cx.quit();
     }
@@ -507,6 +579,20 @@ impl Workspace {
                         .children(name)
                         .when(picker.name_input.is_none(), |row| row.child(div().flex_1()))
                         .children(filter)
+                        .children((picker.request.mode == PickMode::PickFolder).then(|| {
+                            ui::button::button(
+                                &theme,
+                                "picker-new-folder",
+                                "New Folder",
+                                ui::button::Variant::Secondary,
+                                ui::button::Size::Regular,
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _window, cx| {
+                                    this.new_folder_named(None, cx);
+                                },
+                            ))
+                        }))
                         .child(
                             ui::button::button(
                                 &theme,
@@ -681,7 +767,7 @@ fn decide_folder(selected: &[(PathBuf, bool)], cwd: &Path) -> Confirm {
         [(dir, true)] => dir.clone(),
         _ => cwd.to_path_buf(),
     };
-    if filex::drives::is_this_pc(&dir) {
+    if filex::drives::is_page(&dir) {
         return Confirm::Error("Choose a folder or drive.".into());
     }
     Confirm::Done(vec![dir])

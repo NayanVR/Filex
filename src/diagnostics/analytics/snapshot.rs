@@ -143,6 +143,7 @@ pub fn changes(old: &Settings, new: &Settings) -> Vec<SettingChanged> {
     flag!(DeleteToTrash, delete_to_trash);
     flag!(Thumbnails, thumbnails_enabled);
     flag!(Transparency, transparency_effects);
+    flag!(FindAnywhere, find_anywhere);
     count!(Roots, roots);
     count!(Favorites, favorites);
     count!(ExcludedNames, excluded_folder_names);

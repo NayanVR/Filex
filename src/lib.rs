@@ -12,9 +12,11 @@ pub mod drives;
 pub mod favorites_import;
 pub mod file_types;
 pub mod frecency;
+pub mod habits;
 pub mod hotkey;
 #[cfg(feature = "index-v2-lab")]
 pub mod index_lab;
+pub mod just_in;
 pub mod launch;
 pub mod listing;
 pub mod magic;

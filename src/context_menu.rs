@@ -39,6 +39,7 @@ pub enum Command {
     Reveal,
     AddToFavorites,
     RemoveFromFavorites,
+    AddToShelf,
     CompressToZip,
     CopyAsPath,
     IndexFolder,
@@ -62,6 +63,12 @@ pub enum Command {
     MoveFavorite(isize),
     /// Set a folder's icon; `None` is Automatic.
     SetFolderIcon(Option<FolderIcon>),
+    /// File into the `n`th folder of the "Move to" list ([`filing_menu`]).
+    MoveTo(usize),
+    /// File into a folder browsed to.
+    MoveToOther,
+    /// Leave a new file where it is and take it off the Just in page.
+    KeepHere,
     /// Unmount a network drive (FIL-60).
     Disconnect,
     /// A row that only opens its submenu (see [`Item::submenu`]).
@@ -86,6 +93,7 @@ impl Command {
             Self::Reveal => "reveal",
             Self::AddToFavorites => "add_favorite",
             Self::RemoveFromFavorites => "remove_favorite",
+            Self::AddToShelf => "add_to_shelf",
             Self::CompressToZip => "compress",
             Self::CopyAsPath => "copy_as_path",
             Self::IndexFolder => "index_folder",
@@ -103,6 +111,9 @@ impl Command {
             Self::ChooseOtherApp => "choose_other_app",
             Self::MoveFavorite(_) => "move_favorite",
             Self::SetFolderIcon(_) => "set_folder_icon",
+            Self::MoveTo(_) => "move_to",
+            Self::MoveToOther => "move_to_other",
+            Self::KeepHere => "keep_here",
             Self::Disconnect => "disconnect",
             Self::OpenSubmenu => "open_submenu",
         }
@@ -323,6 +334,11 @@ pub fn entry_menu(facts: &EntryFacts, caps: Capabilities) -> Vec<Row> {
         }));
     }
     rows.push(Row::Item(
+        Item::new(Command::AddToShelf, "Add to Shelf")
+            .icon("icons/stack.svg")
+            .shortcut("shelf"),
+    ));
+    rows.push(Row::Item(
         Item::new(Command::CompressToZip, "Compress to ZIP").icon("icons/archive.svg"),
     ));
     rows.push(Row::Item(
@@ -421,6 +437,11 @@ fn named_menu(
             Item::new(Command::AddToFavorites, "Add to Sidebar").icon("icons/star.svg")
         }));
     }
+    rows.push(Row::Item(
+        Item::new(Command::AddToShelf, "Add to Shelf")
+            .icon("icons/stack.svg")
+            .shortcut("shelf"),
+    ));
     rows.push(Row::Item(
         Item::new(Command::CompressToZip, "Compress to ZIP").icon("icons/archive.svg"),
     ));
@@ -572,6 +593,27 @@ pub fn drive_menu(heading: String, kind: crate::drives::DriveKind) -> Vec<Row> {
             Item::new(Command::Disconnect, label).icon(icon).danger(),
         ));
     }
+    rows
+}
+
+/// Where to put `count` files from the Just in page: `folders` by label,
+/// likeliest first, then any other folder, or right where they are.
+pub fn filing_menu(count: usize, folders: Vec<String>) -> Vec<Row> {
+    let heading = match count {
+        1 => "Move to".to_owned(),
+        n => format!("Move {n} files to"),
+    };
+    let mut rows = vec![Row::Heading(heading)];
+    rows.extend(folders.into_iter().enumerate().map(|(ix, label)| {
+        Row::Item(Item::new(Command::MoveTo(ix), label).icon("icons/folder.svg"))
+    }));
+    rows.push(Row::Item(
+        Item::new(Command::MoveToOther, "Other Folder…").icon("icons/folder-search.svg"),
+    ));
+    rows.push(Row::Separator);
+    rows.push(Row::Item(
+        Item::new(Command::KeepHere, "Keep Here").icon("icons/check.svg"),
+    ));
     rows
 }
 
@@ -894,6 +936,7 @@ mod tests {
             [
                 Command::Open,
                 Command::OpenSubmenu,
+                Command::AddToShelf,
                 Command::CompressToZip,
                 Command::CopyAsPath,
                 Command::Properties,

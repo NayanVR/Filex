@@ -32,65 +32,85 @@ pub fn run(browse: Browse) {
         "filex starting — slow operations (>{SLOW_OP_MS}ms) log at warn; \
          set RUST_LOG=filex=debug for per-scan timing"
     );
-    gpui_platform::application()
-        .with_assets(ui::assets::Assets)
-        .run(move |cx: &mut App| {
-            init_app(cx);
-            #[cfg(target_os = "windows")]
-            std::thread::spawn(|| {
-                let started = std::env::current_exe()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|exe| filex::hotkey::windows::ensure_running(&exe));
-                if let Err(error) = started {
-                    tracing::warn!("the Win+E helper is not running: {error:#}");
-                }
-            });
-            // Launches forwarded by later `filex <path>` runs arrive on the
-            // single-instance thread; hop them onto the UI thread here.
-            let (launch_tx, mut launch_rx) = futures::channel::mpsc::unbounded::<Browse>();
-            if let Some(primary) = primary {
-                primary.serve(move |browse| {
-                    launch_tx.unbounded_send(browse).ok();
-                });
+    let app = gpui_platform::application().with_assets(ui::assets::Assets);
+    // A click on the Dock icon while Filex runs without a window (macOS).
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            show(Browse::Default, cx);
+        }
+    });
+    app.run(move |cx: &mut App| {
+        init_app(cx);
+        anywhere::start(settings.as_ref(), cx);
+        #[cfg(target_os = "windows")]
+        std::thread::spawn(|| {
+            let started = std::env::current_exe()
+                .map_err(anyhow::Error::from)
+                .and_then(|exe| filex::hotkey::windows::ensure_running(&exe));
+            if let Err(error) = started {
+                tracing::warn!("the Win+E helper is not running: {error:#}");
             }
-            let window =
-                open_workspace_window(size(px(1120.), px(760.)), None, cx, |workspace, cx| {
-                    workspace.apply_launch(browse, false, cx)
-                });
-            if let Some(started) = analytics {
-                analytics::track_launch(
-                    launch,
-                    started,
-                    settings.as_ref(),
-                    process_started.elapsed(),
-                );
-            }
-            cx.spawn(async move |cx| {
-                use futures::StreamExt as _;
-                let window = match window.await {
-                    Ok(window) => window,
-                    Err(error) => {
-                        tracing::error!(%error, "failed to open the main window");
-                        cx.update(|cx| cx.quit());
-                        return;
-                    }
-                };
-                while let Some(browse) = launch_rx.next().await {
-                    tracing::info!("forwarded launch");
-                    let applied = window.update(cx, |workspace, window, cx| {
-                        window.activate_window();
-                        workspace.apply_launch(browse, true, cx);
-                    });
-                    if applied.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
         });
+        // Launches forwarded by later `filex <path>` runs arrive on the
+        // single-instance thread; hop them onto the UI thread here.
+        let (launch_tx, mut launch_rx) = futures::channel::mpsc::unbounded::<Browse>();
+        if let Some(primary) = primary {
+            primary.serve(move |browse| {
+                launch_tx.unbounded_send(browse).ok();
+            });
+        }
+        let window = open_workspace_window(WINDOW_SIZE, None, cx, |workspace, cx| {
+            workspace.apply_launch(browse, false, cx)
+        });
+        if let Some(started) = analytics {
+            analytics::track_launch(
+                launch,
+                started,
+                settings.as_ref(),
+                process_started.elapsed(),
+            );
+        }
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            if let Err(error) = window.await {
+                tracing::error!(%error, "failed to open the main window");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+            while let Some(browse) = launch_rx.next().await {
+                tracing::info!("forwarded launch");
+                cx.update(|cx| show(browse, cx));
+            }
+        })
+        .detach();
+    });
     // Windows returns here once every window is gone; macOS never does.
     #[cfg(all(target_os = "windows", feature = "updater"))]
     services::install_update_on_exit();
+}
+
+const WINDOW_SIZE: gpui::Size<Pixels> = size(px(1120.), px(760.));
+
+/// Bring Filex up on `browse`: a new tab in the window, or a new window when
+/// it was closed.
+pub(super) fn show(browse: Browse, cx: &mut App) {
+    let window = (cx.windows().iter()).find_map(|window| window.downcast::<Workspace>());
+    let shown = window.is_some_and(|window| {
+        window
+            .update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace.apply_launch(browse.clone(), true, cx);
+            })
+            .is_ok()
+    });
+    if shown {
+        cx.activate(true);
+        return;
+    }
+    open_workspace_window(WINDOW_SIZE, None, cx, |workspace, cx| {
+        workspace.apply_launch(browse, false, cx)
+    })
+    .detach_and_log_err(cx);
 }
 
 /// App-wide setup shared by the browser and the picker: fonts, a first
@@ -111,7 +131,7 @@ pub(super) fn init_app(cx: &mut App) {
     cx.on_window_closed(|cx, _| {
         let remaining = cx.windows().len();
         tracing::info!(remaining, "window closed");
-        if remaining == 0 {
+        if remaining == 0 && !anywhere::stays_running(cx) {
             cx.quit();
         }
     })

@@ -2,7 +2,7 @@
 use super::*;
 use filex::settings::Settings;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub(super) enum SettingsSection {
     #[default]
     Appearance,
@@ -14,7 +14,7 @@ pub(super) enum SettingsSection {
     About,
 }
 impl SettingsSection {
-    const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Browsing,
         Self::Search,
@@ -23,7 +23,7 @@ impl SettingsSection {
         Self::Privacy,
         Self::About,
     ];
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Browsing => "Files & folders",
@@ -45,16 +45,15 @@ impl SettingsSection {
             Self::About => "icons/info.svg",
         }
     }
-    fn description(self) -> &'static str {
-        match self {
-            Self::Appearance => "Theme, accent color, density and transparency.",
-            Self::Browsing => "Choose how your files are displayed and handled.",
-            Self::Search => "Choose which folders search covers, and what it skips inside them.",
-            Self::Keyboard => "Click a shortcut, then press your preferred combination.",
-            Self::Integration => "Let your system open folders and file dialogs in filex.",
-            Self::Privacy => "Choose what you share with filex.",
-            Self::About => "Your version of filex, and the welcome tour.",
-        }
+    /// Whether the page has anything on it here: an empty page only
+    /// disappoints.
+    pub(super) fn available(self) -> bool {
+        let support = filex::shell_integration::support();
+        self != Self::Integration
+            || anywhere::supported()
+            || support.default_explorer
+            || support.dialogs
+            || support.win_e
     }
     fn contains(self, id: &str) -> bool {
         match self {
@@ -98,7 +97,7 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     (
         "show-hidden",
         "Show hidden files",
-        "Dotfiles and OS-hidden entries in the browse list",
+        "Files whose name starts with a dot, and files the system hides.",
         |s| s.show_hidden_files,
         |s| s.show_hidden_files = !s.show_hidden_files,
         no_follow_up,
@@ -131,7 +130,7 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     (
         "dirs-first",
         "Folders first",
-        "Group folders above files whatever the sort order",
+        "Keep folders above files, whatever the sort order.",
         |s| s.sort.directories_first,
         |s| s.sort.directories_first = !s.sort.directories_first,
         no_follow_up,
@@ -139,7 +138,7 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     (
         "transparency",
         "Transparency effects",
-        "Frosted-glass menus and tooltips. Turn off for solid surfaces.",
+        "Let menus and tooltips show a hint of what is behind them.",
         |s| s.transparency_effects,
         |s| s.transparency_effects = !s.transparency_effects,
         no_follow_up,
@@ -147,7 +146,7 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     (
         "thumbnails",
         "Image thumbnails",
-        "Show image previews in list and grid views",
+        "Show a small preview of each picture instead of an icon.",
         |s| s.thumbnails_enabled,
         |s| s.thumbnails_enabled = !s.thumbnails_enabled,
         no_follow_up,
@@ -155,8 +154,7 @@ const SETTING_TOGGLES: &[SettingToggle] = &[
     (
         "share-diagnostics",
         "Share anonymous usage data",
-        "Which features are used, how fast they are, and scrubbed crash reports. Never \
-         file names, paths, searches or tags.",
+        "Helps find crashes and slow spots.",
         |s| s.share_diagnostics,
         |s| s.share_diagnostics = !s.share_diagnostics,
         // Consent is applied by the settings subscription
@@ -286,79 +284,53 @@ impl Workspace {
                 ))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         let nav = ui::settings_pane::navigation(&theme).children(
-            SettingsSection::ALL.into_iter().map(|item| {
-                ui::settings_pane::navigation_item(
-                    &theme,
-                    item.label(),
-                    item.icon(),
-                    item == section,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.settings_section = item;
-                    if item == SettingsSection::Integration {
-                        // The OS may have changed under us (installer,
-                        // another app taking over folders): re-read.
-                        this.refresh_integration_status(cx);
-                    }
-                    this.settings_scroll.reset();
-                    this.recording_shortcut = None;
-                    this.shortcut_error = None;
-                    window.focus(&this.settings_focus, cx);
-                    cx.notify();
-                }))
-            }),
+            SettingsSection::ALL
+                .into_iter()
+                .filter(|item| item.available())
+                .map(|item| {
+                    ui::settings_pane::navigation_item(
+                        &theme,
+                        item.label(),
+                        item.icon(),
+                        item == section,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_section = item;
+                        if item == SettingsSection::Integration {
+                            // The OS may have changed under us (installer,
+                            // another app taking over folders): re-read.
+                            this.refresh_integration_status(cx);
+                        }
+                        this.settings_scroll.reset();
+                        this.recording_shortcut = None;
+                        this.shortcut_error = None;
+                        window.focus(&this.settings_focus, cx);
+                        cx.notify();
+                    }))
+                }),
         );
-        let mut page = ui::settings_pane::page(section.label())
+        let body = match section {
+            SettingsSection::Appearance => self.render_appearance(&theme, &settings, cx),
+            SettingsSection::Browsing => {
+                div().child(self.render_toggles(&theme, &settings, section, cx))
+            }
+            SettingsSection::Search => div()
+                .child(self.render_search_locations(&theme, cx))
+                .child(self.render_search_exclusions(&theme, &settings, window, cx)),
+            SettingsSection::Keyboard => self.render_keyboard_preferences(&theme, window, cx),
+            SettingsSection::Integration => div().child(self.render_integration(&theme, cx)),
+            SettingsSection::Privacy => self.render_privacy(&theme, &settings, cx),
+            SettingsSection::About => self.render_about(&theme, cx),
+        };
+        let page = ui::settings_pane::page(section.label(), body)
             .track_scroll(&self.settings_scroll.handle)
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if this.settings_scroll.wheel(event, window.line_height()) {
                     cx.notify();
                 }
-            }))
-            .child(ui::settings_pane::page_heading(
-                &theme,
-                section.label(),
-                section.description(),
-            ));
-        if section == SettingsSection::Appearance {
-            page = page
-                .child(
-                    ui::settings_pane::group(&theme)
-                        .child(ui::settings_pane::choice_row(
-                            &theme,
-                            "Theme",
-                            "Use your device’s appearance or choose a theme",
-                            self.render_theme_selector(&theme, settings.theme, cx),
-                        ))
-                        .child(ui::settings_pane::choice_row(
-                            &theme,
-                            "Accent color",
-                            "Color for folders, selections, and controls",
-                            self.render_accent_picker(&theme, settings.accent, cx),
-                        ))
-                        .child(ui::settings_pane::choice_row(
-                            &theme,
-                            "Density",
-                            "Give files more room or fit more on screen",
-                            self.render_density_selector(&theme, settings.density, cx),
-                        )),
-                )
-                .child(self.render_toggles(&theme, &settings, section, cx));
-        } else if section == SettingsSection::About {
-            page = page.child(self.render_about(&theme, cx));
-        } else if section == SettingsSection::Keyboard {
-            page = page.child(self.render_keyboard_preferences(&theme, window, cx));
-        } else if section == SettingsSection::Integration {
-            page = page.child(self.render_integration(&theme, cx));
-        } else if section == SettingsSection::Search {
-            page = page
-                .child(self.render_search_locations(&theme, cx))
-                .child(self.render_search_exclusions(&theme, &settings, cx));
-        } else {
-            page = page.child(self.render_toggles(&theme, &settings, section, cx));
-        }
+            }));
         let card = ui::settings_pane::settings_card(&theme, "settings-panel")
-            .h((window.viewport_size().height - px(64.)).min(px(650.)))
+            .h((window.viewport_size().height - px(64.)).min(px(560.)))
             .track_focus(&self.settings_focus)
             .key_context("Settings")
             .capture_key_down(cx.listener(Self::handle_settings_key))
@@ -378,8 +350,13 @@ impl Workspace {
                 }
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(ui::settings_pane::shell_header(&theme, "Settings", close))
-            .child(div().flex().flex_1().min_h_0().child(nav).child(page));
+            .child(nav)
+            .child(ui::settings_pane::content(
+                &theme,
+                section.label(),
+                close,
+                page,
+            ));
         Some(ui::modal::present(
             "settings-backdrop-in",
             ui::modal::backdrop(&theme, "settings-backdrop")
@@ -388,54 +365,165 @@ impl Workspace {
         ))
     }
 
-    /// "About": the running version and the welcome-tour replay.
-    fn render_about(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        ui::settings_pane::group(theme)
-            .child(ui::settings_pane::action_row(
+    /// "Appearance": the theme pictures, then everything that tunes them.
+    fn render_appearance(
+        &self,
+        theme: &Theme,
+        settings: &Settings,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut rows = vec![
+            ui::settings_pane::action_row(
                 theme,
-                "Version",
-                "The filex release you are running",
+                "Accent color",
+                "",
+                self.render_accent_picker(theme, settings.accent, cx),
+            )
+            .into_any_element(),
+            ui::settings_pane::action_row(
+                theme,
+                "Density",
+                "How much fits in a file list.",
+                self.render_density_selector(theme, settings.density, cx),
+            )
+            .into_any_element(),
+        ];
+        rows.extend(self.toggle_rows(theme, settings, SettingsSection::Appearance, cx));
+        div()
+            .child(
+                ui::settings_pane::section(theme, "Theme", "")
+                    .child(self.render_theme_picker(theme, settings, cx)),
+            )
+            .child(ui::settings_pane::group(theme, rows))
+    }
+
+    /// "Privacy": the one switch, and what it does and doesn't send. The
+    /// lists restate docs/design-telemetry.md; keep them in step.
+    fn render_privacy(
+        &self,
+        theme: &Theme,
+        settings: &Settings,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .child(self.render_toggles(theme, settings, SettingsSection::Privacy, cx))
+            .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.text_dim)
-                    .child(env!("CARGO_PKG_VERSION")),
-            ))
-            .child(ui::settings_pane::action_row(
+                    .flex()
+                    .gap_6()
+                    .px_4()
+                    .child(ui::settings_pane::fact_list(
+                        theme,
+                        "Shared when on",
+                        "icons/check.svg",
+                        theme.success,
+                        &[
+                            "Which features are used",
+                            "How fast they are",
+                            "Crash reports, with private details removed",
+                        ],
+                    ))
+                    .child(ui::settings_pane::fact_list(
+                        theme,
+                        "Never shared",
+                        "icons/x.svg",
+                        theme.text_dim,
+                        &["File and folder names", "Paths", "Searches", "Tags"],
+                    )),
+            )
+    }
+
+    /// "About": the logo and running version, the welcome-tour replay and
+    /// feedback.
+    fn render_about(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let button = |id: &'static str, label: &'static str| {
+            ui::button::button(
                 theme,
-                "Welcome tour",
-                "Replay the first-run welcome and import pinned folders",
-                ui::button::button(
-                    theme,
-                    "replay-welcome",
-                    "Replay",
-                    ui::button::Variant::Secondary,
-                    ui::button::Size::Small,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_onboarding(cx);
-                    window.focus(&this.focus_handle, cx);
-                })),
-            ))
-            .child(ui::settings_pane::action_row(
+                id,
+                label,
+                ui::button::Variant::Secondary,
+                ui::button::Size::Regular,
+            )
+        };
+        let replay = button("replay-welcome", "Replay").on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| {
+                this.start_onboarding(cx);
+                window.focus(&this.focus_handle, cx);
+            },
+        ));
+        let feedback = button("send-feedback", "Send Feedback…").on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| {
+                // The dialog replaces Settings rather than stacking on it.
+                this.toggle_settings(window, cx);
+                this.open_feedback(window, cx);
+            },
+        ));
+        div()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .py_6()
+                    .child(ui::icon::app_icon(theme, 72.))
+                    .child(
+                        div()
+                            .mt_3()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Filex"),
+                    )
+                    .child(ui::settings_pane::note(
+                        theme,
+                        concat!("Version ", env!("CARGO_PKG_VERSION")),
+                    )),
+            )
+            .child(ui::settings_pane::group(
                 theme,
-                "Feedback",
-                "Report a problem or suggest something",
-                ui::button::button(
-                    theme,
-                    "send-feedback",
-                    "Send Feedback…",
-                    ui::button::Variant::Secondary,
-                    ui::button::Size::Small,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    // The dialog replaces Settings rather than stacking on it.
-                    this.toggle_settings(window, cx);
-                    this.open_feedback(window, cx);
-                })),
+                [
+                    ui::settings_pane::action_row(
+                        theme,
+                        "Welcome tour",
+                        "See the introduction again and import pinned folders.",
+                        replay,
+                    )
+                    .into_any_element(),
+                    ui::settings_pane::action_row(
+                        theme,
+                        "Feedback",
+                        "Report a problem or suggest something.",
+                        feedback,
+                    )
+                    .into_any_element(),
+                ],
             ))
     }
 
-    /// The section's plain on/off settings, as one group.
+    /// The section's plain on/off settings, as rows for a group.
+    fn toggle_rows(
+        &self,
+        theme: &Theme,
+        settings: &Settings,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        SETTING_TOGGLES
+            .iter()
+            .filter(|s| section.contains(s.0))
+            .map(|&(id, label, description, read, toggle, follow_up)| {
+                ui::settings_pane::toggle_row(theme, id, label, description, read(settings))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings
+                            .update(cx, |store, cx| store.update(cx, toggle));
+                        follow_up(this, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// [`Self::toggle_rows`] as a group of their own.
     fn render_toggles(
         &self,
         theme: &Theme,
@@ -443,20 +531,7 @@ impl Workspace {
         section: SettingsSection,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut group = ui::settings_pane::group(theme);
-        for &(id, label, description, read, toggle, follow_up) in
-            SETTING_TOGGLES.iter().filter(|s| section.contains(s.0))
-        {
-            group = group.child(
-                ui::settings_pane::toggle_row(theme, id, label, description, read(settings))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .update(cx, |store, cx| store.update(cx, toggle));
-                        follow_up(this, cx);
-                    })),
-            );
-        }
-        group
+        ui::settings_pane::group(theme, self.toggle_rows(theme, settings, section, cx))
     }
 
     /// "Excluded": what search skips *inside* the included folders — the
@@ -465,15 +540,20 @@ impl Workspace {
         &self,
         theme: &Theme,
         settings: &Settings,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let mut rows = self.toggle_rows(theme, settings, SettingsSection::Search, cx);
+        rows.push(
+            self.render_excluded_folders(theme, settings, window, cx)
+                .into_any_element(),
+        );
         ui::settings_pane::section(
             theme,
             "Excluded",
             "Skipped inside the included folders. The index rebuilds itself after a change.",
         )
-        .child(self.render_toggles(theme, settings, SettingsSection::Search, cx))
-        .child(self.render_excluded_folders(theme, settings, cx))
+        .child(ui::settings_pane::group(theme, rows))
         .children(OTHER_VOLUMES_NOTE.map(|note| ui::settings_pane::note(theme, note)))
     }
 
@@ -498,6 +578,7 @@ impl Workspace {
         &self,
         theme: &Theme,
         settings: &Settings,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut chips = div().flex().flex_wrap().gap_1p5();
@@ -509,20 +590,21 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .h(px(26.))
                     .pl_2()
+                    .pr(px(3.))
                     .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
+                    .bg(theme.control)
                     .text_xs()
                     .child(name.clone())
                     .child(
-                        ui::top_bar::toolbar_button(
+                        ui::button::icon_button(
                             theme,
                             ("excluded-folder-remove", ix),
                             "icons/x.svg",
                             theme.text_dim,
+                            ui::button::IconSize::Small,
                         )
-                        .size(px(22.))
                         .tooltip(ui::tooltip::text_tooltip(format!("Remove {name}"), *theme))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings.update(cx, |store, cx| {
@@ -532,19 +614,13 @@ impl Workspace {
                     ),
             );
         }
-        let add_box = div()
-            .flex()
-            .items_center()
+        let focused = self
+            .excluded_folder_input
+            .focus_handle(cx)
+            .is_focused(window);
+        let add_box = ui::top_bar::field(theme, focused, false)
             .flex_1()
             .min_w_0()
-            .px_2()
-            .h(px(34.))
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.bg)
-            .text_sm()
-            .text_color(theme.text)
             .child(
                 div()
                     .flex_1()
@@ -555,14 +631,15 @@ impl Workspace {
             theme,
             "excluded-folder-add",
             "Add",
-            ui::button::Variant::Primary,
+            ui::button::Variant::Secondary,
         )
         .on_click(cx.listener(|this, _, _, cx| this.add_excluded_folder(cx)));
+        let changed = settings.excluded_folder_names != Settings::default().excluded_folder_names;
         let reset = ui::modal::button(
             theme,
             "excluded-folder-reset",
             "Reset to defaults",
-            ui::button::Variant::Secondary,
+            ui::button::Variant::Subtle,
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.settings.update(cx, |store, cx| {
@@ -571,18 +648,25 @@ impl Workspace {
                 })
             });
         }));
-        ui::settings_pane::group(theme).child(
+        div().child(
             div()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .p_2()
+                .p_4()
                 .child(ui::settings_pane::note(
                     theme,
-                    "Developer folder names. Exact names only, no paths or wildcards.",
+                    "Exact names only, no paths or wildcards.",
                 ))
                 .child(chips)
-                .child(div().flex().gap_2().child(add_box).child(add).child(reset)),
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(add_box)
+                        .child(add)
+                        .children(changed.then_some(reset)),
+                ),
         )
     }
 
@@ -595,60 +679,62 @@ impl Workspace {
         let overrides = &self.settings.read(cx).settings().keyboard_shortcuts;
         let query = self.shortcut_search.read(cx).text().trim().to_owned();
         let search_focused = self.shortcut_search.focus_handle(cx).is_focused(window);
-        let mut content = div().flex().flex_col().gap_4();
-        content = content.child(
-            ui::top_bar::field(theme, search_focused, false)
-                .child(ui::icon::ui_icon("icons/search.svg", theme.text_dim).size(px(14.)))
-                .child(div().flex_1().min_w_0().child(self.shortcut_search.clone())),
-        );
-        content = content.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(ui::settings_pane::note(
-                    theme,
-                    "Changes save automatically. Text editing keeps standard system shortcuts.",
-                ))
-                .child(
-                    ui::modal::button(
-                        theme,
-                        "reset-shortcuts",
-                        "Reset all",
-                        ui::button::Variant::Secondary,
-                    )
-                    .flex_none()
-                    .text_xs()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.recording_shortcut = None;
-                        this.shortcut_error = None;
-                        this.settings.update(cx, |store, cx| {
-                            store.update(cx, |s| s.keyboard_shortcuts.clear())
-                        });
-                    })),
-                ),
-        );
-        if let Some(error) = &self.shortcut_error {
-            content = content.child(
-                div()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(theme.panel)
-                    .text_sm()
-                    .text_color(theme.warn)
-                    .child(error.clone()),
-            );
-        }
-        if self.recording_shortcut.is_some() {
-            content = content.child(ui::settings_pane::note(
+        let reset_all = ui::modal::button(
+            theme,
+            "reset-shortcuts",
+            "Reset all",
+            ui::button::Variant::Secondary,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.recording_shortcut = None;
+            this.shortcut_error = None;
+            this.settings.update(cx, |store, cx| {
+                store.update(cx, |s| s.keyboard_shortcuts.clear())
+            });
+        }));
+        // One line that says what to do now, so recording a shortcut never
+        // pushes the list down under the pointer.
+        let hint = match &self.shortcut_error {
+            Some(error) => ui::settings_pane::note(theme, error.clone()).text_color(theme.warn),
+            None if self.recording_shortcut.is_some() => ui::settings_pane::note(
                 theme,
                 "Press a combination. Backspace clears it; Escape cancels.",
-            ));
-        }
+            )
+            .text_color(theme.accent),
+            None => ui::settings_pane::note(
+                theme,
+                "Click a shortcut, then press the new keys. Text editing keeps the standard \
+                 system shortcuts.",
+            ),
+        };
+        let mut content = div().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            ui::top_bar::field(theme, search_focused, false)
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    ui::icon::ui_icon("icons/search.svg", theme.text_dim)
+                                        .size(px(14.)),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(self.shortcut_search.clone()),
+                                ),
+                        )
+                        .children((!overrides.is_empty()).then_some(reset_all)),
+                )
+                .child(hint),
+        );
         let mut shown = 0;
         for group_name in ["Navigation", "Selection & files", "View", "Tabs & window"] {
-            let mut group = ui::settings_pane::group(theme);
+            let mut rows = Vec::new();
             let specs: Vec<_> = shortcuts::catalog()
                 .into_iter()
                 .filter(|s| s.group == group_name)
@@ -700,21 +786,11 @@ impl Workspace {
                                 cx.notify();
                             })),
                     );
-                group = group.child(row);
+                rows.push(row.into_any_element());
             }
             content = content.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_dim)
-                            .child(group_name),
-                    )
-                    .child(group),
+                ui::settings_pane::section(theme, group_name, "")
+                    .child(ui::settings_pane::group(theme, rows)),
             );
         }
         if shown == 0 {
@@ -730,14 +806,37 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Settings live in a centred modal over the browse view (rather
-    /// than replacing it): a dimmed backdrop closes on an outside click,
-    /// Escape closes it too (see the ClearInput handler). `None` while
-    /// closed.
-    /// The three-way light/dark/system segmented control for the
-    /// Appearance setting. Each segment writes the chosen mode straight
-    /// to the store; the Changed event re-resolves and reinstalls the
-    /// theme, restyling the whole app live.
+    /// The Appearance theme choice, as a picture of each theme. Picking one
+    /// writes the mode straight to the store; the Changed event re-resolves
+    /// and reinstalls the theme, restyling the whole app live.
+    fn render_theme_picker(
+        &self,
+        theme: &Theme,
+        settings: &Settings,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let preview = |mode| Theme::resolve(mode, self.appearance, settings.accent);
+        let [light, dark, oled] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Oled].map(preview);
+        let cards: [(_, _, _, &[Theme]); 4] = [
+            ("theme-system", "System", ThemeMode::System, &[light, dark]),
+            ("theme-light", "Light", ThemeMode::Light, &[light]),
+            ("theme-dark", "Dark", ThemeMode::Dark, &[dark]),
+            ("theme-oled", "OLED", ThemeMode::Oled, &[oled]),
+        ];
+        div()
+            .flex()
+            .gap_3()
+            .children(cards.map(|(id, label, mode, previews)| {
+                ui::settings_pane::theme_card(theme, id, label, previews, settings.theme == mode)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings
+                            .update(cx, |store, cx| store.update(cx, |s| s.theme = mode));
+                    }))
+            }))
+    }
+
+    /// The compact form of [`Self::render_theme_picker`], for the welcome
+    /// tour, which already shows the theme on its sample rows.
     pub(super) fn render_theme_selector(
         &self,
         theme: &Theme,
@@ -760,7 +859,6 @@ impl Workspace {
 
     /// A segmented control bound to an enum setting: one segment per
     /// option, the current one filled, each writing straight to the store.
-    /// Shared by the Appearance and Density rows.
     fn segmented_setting<T: PartialEq + Copy + 'static>(
         &self,
         theme: &Theme,
@@ -812,13 +910,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let swatch = |ix: usize, accent: AccentColor, color: gpui::Rgba| {
-            ui::settings_pane::swatch(theme, ("accent", ix), color, current == accent).on_click(
-                cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            ui::settings_pane::swatch(("accent", ix), color, current == accent)
+                .tooltip(ui::tooltip::text_tooltip(format!("{accent:?}"), *theme))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     this.settings.update(cx, |store, cx| {
                         store.update(cx, |s| s.accent = accent);
                     });
-                }),
-            )
+                }))
         };
         // The Default swatch shows the palette's *own* accent (resolved
         // without any override), so it stays a stable target even while a
@@ -838,17 +936,19 @@ impl Workspace {
         let hex_box = div()
             .flex()
             .items_center()
-            .w(px(84.))
-            .px_1p5()
-            .py(px(2.))
+            .flex_none()
+            .w(px(88.))
+            .h(px(26.))
+            .ml_2()
+            .px_2()
             .rounded_md()
             .border_1()
             .border_color(if custom_active {
                 theme.accent
             } else {
-                theme.border
+                theme.control_border
             })
-            .bg(theme.bg)
+            .bg(theme.field)
             .text_xs()
             .text_color(theme.text)
             .child(div().flex_1().min_w_0().child(self.accent_hex.clone()));
@@ -856,7 +956,17 @@ impl Workspace {
     }
 
     fn render_search_locations(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let mut group = ui::settings_pane::group(theme);
+        let row_button = |id: gpui::ElementId, label: &'static str| {
+            ui::button::button(
+                theme,
+                id,
+                label,
+                ui::button::Variant::Secondary,
+                ui::button::Size::Regular,
+            )
+        };
+        let folder = || ui::icon::folder_icon(theme, filex::settings::FolderIcon::Plain, 24.);
+        let mut rows = Vec::new();
         for (ix, slot) in self.roots.iter().enumerate() {
             let status: SharedString = match &slot.state {
                 IndexState::Building => "Indexing…".into(),
@@ -864,36 +974,37 @@ impl Workspace {
                 IndexState::Failed(err) => err.clone(),
             };
             let path = slot.path.clone();
-            group = group.child(ui::settings_pane::action_row(
-                theme,
-                slot.label.clone(),
-                format!("{} · {status}", display_path(&slot.path)),
-                ui::modal::button(
+            rows.push(
+                ui::settings_pane::item_row(
                     theme,
-                    ("remove-root", ix),
-                    "Remove",
-                    ui::button::Variant::Secondary,
+                    folder(),
+                    slot.label.clone(),
+                    format!("{} · {status}", display_path(&slot.path)),
+                    row_button(("remove-root", ix).into(), "Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_root(&path, cx))),
                 )
-                .flex_none()
-                .text_xs()
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_root(&path, cx))),
-            ));
+                .into_any_element(),
+            );
         }
-        group = group.child(ui::settings_pane::action_row(
-            theme,
-            "Add current folder",
-            display_path(&self.cwd),
-            ui::modal::button(theme, "add-root", "Add", ui::button::Variant::Secondary)
-                .flex_none()
-                .text_xs()
-                .on_click(cx.listener(|this, _, _, cx| this.add_current_folder(cx))),
-        ));
+        if !self.roots.iter().any(|slot| slot.path == self.cwd) {
+            rows.push(
+                ui::settings_pane::item_row(
+                    theme,
+                    folder(),
+                    "Add current folder",
+                    display_path(&self.cwd),
+                    row_button("add-root".into(), "Add")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_current_folder(cx))),
+                )
+                .into_any_element(),
+            );
+        }
         ui::settings_pane::section(
             theme,
             "Included",
             "Folders search covers, with everything inside them.",
         )
-        .child(group)
+        .child(ui::settings_pane::group(theme, rows))
         .child(ui::settings_pane::note(
             theme,
             "You can also right-click a folder and choose “Index This Folder”.",

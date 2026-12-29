@@ -394,6 +394,9 @@ pub fn display_path(path: &Path) -> String {
     if crate::drives::is_this_pc(path) {
         return crate::drives::THIS_PC_LABEL.to_string();
     }
+    if crate::just_in::is_just_in(path) {
+        return crate::just_in::LABEL.to_string();
+    }
     if let Some(place) = RemotePath::of(path) {
         return place.url();
     }
@@ -415,7 +418,7 @@ pub fn plain_path(path: &Path) -> std::borrow::Cow<'_, Path> {
 /// folder's own name, or the whole path for a root ("C:\", "/"), which
 /// has none. This PC shows by name, not as its reserved spelling.
 pub fn location_label(path: &Path) -> String {
-    if crate::drives::is_this_pc(path) {
+    if crate::drives::is_page(path) {
         return display_path(path);
     }
     if let Some(place) = RemotePath::of(path).filter(RemotePath::is_root) {

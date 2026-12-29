@@ -39,6 +39,7 @@ pub enum Symbol {
     Clock,
     Star,
     Trash,
+    Tray,
 }
 
 macro_rules! symbols {
@@ -69,7 +70,7 @@ symbols! {
     Image => "image", Video => "video", Audio => "audio", Archive => "archive",
     Code => "code", Font => "font", App => "app", Home => "home",
     Desktop => "desktop", Download => "download", Drive => "drive",
-    Clock => "clock", Star => "star", Trash => "trash",
+    Clock => "clock", Star => "star", Trash => "trash", Tray => "tray",
 }
 
 /// One Regular (outline) mark from `assets/symbols/marks/`.
@@ -322,6 +323,12 @@ mod tests {
     #[test]
     fn every_symbol_has_both_layers() {
         for symbol in Symbol::ALL {
+            assert!(
+                gpui::AssetSource::load(&crate::ui::assets::Assets, symbol.path())
+                    .is_ok_and(|bytes| bytes.is_some()),
+                "{} is not in ui::assets",
+                symbol.path()
+            );
             let source = symbol.source();
             assert!(source.contains(r#"<g id="secondary""#), "{symbol:?}");
             assert!(source.contains(r#"<g id="primary""#), "{symbol:?}");

@@ -38,14 +38,18 @@ pub(super) fn verify_search_hits(
 }
 
 impl Workspace {
-    /// Follow successful Filex moves/copies/renames, including undo. A
-    /// choice remains path-based when changes come from outside Filex.
-    pub(super) fn sync_folder_icons(
+    /// Carry folder icons and the Just in page along with successful Filex
+    /// operations, including undo. An icon choice remains path-based when changes come from outside Filex.
+    pub(super) fn follow_applied(
         &mut self,
         applied: &[ops::AppliedOp],
         undo: bool,
         cx: &mut Context<Self>,
     ) {
+        self.follow_filing(applied, undo, cx);
+        for op in applied {
+            shelf::follow(&mut self.shelf, op, undo);
+        }
         if self.settings.read(cx).settings().folder_icons.is_empty() {
             return;
         }
@@ -158,7 +162,7 @@ impl Workspace {
     /// cell becomes an input prefilled with the current name, content
     /// preselected so typing replaces it.
     pub(super) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.query.is_empty() || self.settings_open {
+        if !self.query.is_empty() || self.settings_open || self.at_just_in() {
             return;
         }
         let Some(ix) = self.active_selection().lead() else {
@@ -253,8 +257,8 @@ impl Workspace {
             }
             return;
         };
-        if self.at_this_pc() {
-            self.notice = Some("open a drive to paste into it".into());
+        if self.at_page() {
+            self.notice = Some("open a folder to paste into it".into());
             cx.notify();
             return;
         }
@@ -344,9 +348,6 @@ impl Workspace {
     /// so the drag preview can paint itself without a context.
     fn drag_items(&self, ix: usize, theme: Theme) -> Option<DragItems> {
         let paths = self.drag_source_paths(ix);
-        if paths.is_empty() {
-            return None;
-        }
         let dirs: Vec<bool> = self
             .drag_source_indices(ix)
             .into_iter()
@@ -356,24 +357,7 @@ impl Workspace {
             .path_at(ix)
             .map(|(_, name)| (name, self.is_dir_at(ix)))
             .unwrap_or_default();
-        let label: SharedString = match paths.as_slice() {
-            [one] => one
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-                .into(),
-            many => format!("{} items", many.len()).into(),
-        };
-        Some(DragItems {
-            paths,
-            dirs,
-            label,
-            is_dir: lead_dir,
-            name,
-            theme,
-            position: Point::default(),
-        })
+        DragItems::new(paths, dirs, (name, lead_dir), theme)
     }
 
     /// A filex drag left for another app: end the in-app drag and hand
@@ -441,7 +425,7 @@ impl Workspace {
         mode: ClipMode,
         cx: &mut Context<Self>,
     ) {
-        if filex::drives::is_this_pc(&dest_dir) || !(is_remote(&dest_dir) || dest_dir.is_dir()) {
+        if filex::drives::is_page(&dest_dir) || !(is_remote(&dest_dir) || dest_dir.is_dir()) {
             return;
         }
         // As between disks in Finder and Explorer: a drop on another
@@ -525,6 +509,22 @@ impl Workspace {
         source: ev::OpSource,
         cx: &mut Context<Self>,
     ) {
+        let transfers = (sources.into_iter())
+            .map(|path| (path, dest_dir.clone()))
+            .collect();
+        self.spawn_transfers(transfers, mode, source, cx);
+    }
+
+    /// [`Self::spawn_transfer_batch`] with a folder for each item: still one
+    /// job and one undo.
+    pub(super) fn spawn_transfers(
+        &mut self,
+        transfers: Vec<(PathBuf, PathBuf)>,
+        mode: ClipMode,
+        source: ev::OpSource,
+        cx: &mut Context<Self>,
+    ) {
+        let (sources, folders): (Vec<PathBuf>, Vec<PathBuf>) = transfers.iter().cloned().unzip();
         if !self.validate_search_paths(&sources, cx) {
             return;
         }
@@ -540,9 +540,9 @@ impl Workspace {
         };
         self.jobs.push(Job {
             id: job_id,
-            label: format!("{verb} {} {}", sources.len(), plural_items(sources.len())).into(),
+            label: format!("{verb} {requested} {}", plural_items(requested)).into(),
             progress: progress.clone(),
-            paths: sources.iter().cloned().chain([dest_dir.clone()]).collect(),
+            paths: sources.into_iter().chain(folders).collect(),
         });
         self.spawn_job_ticker(job_id, cx);
         cx.notify();
@@ -556,7 +556,7 @@ impl Workspace {
                     async move {
                         let mut applied = Vec::new();
                         let mut failure = None;
-                        for source in sources {
+                        for (source, dest_dir) in transfers {
                             if let Some(hit) = identities.get(&source)
                                 && let Err(e) = filex::daemon::query::verify(hit)
                             {
@@ -618,7 +618,7 @@ impl Workspace {
                     this.notice = Some(
                         format!("{verb} {} {}", applied.len(), plural_items(applied.len())).into(),
                     );
-                    this.sync_folder_icons(&applied, false, cx);
+                    this.follow_applied(&applied, false, cx);
                 }
                 analytics::ops_applied(&applied, source, requested, Some(started.elapsed()));
                 if !applied.is_empty() {
@@ -708,7 +708,7 @@ impl Workspace {
                         }
                         .into(),
                     );
-                    this.sync_folder_icons(&applied, false, cx);
+                    this.follow_applied(&applied, false, cx);
                     this.journal.record(applied);
                 }
                 if let Some(error) = failure {
@@ -833,7 +833,7 @@ impl Workspace {
                 match result {
                     Ok(applied) => {
                         this.notice = Some(applied.describe().into());
-                        this.sync_folder_icons(std::slice::from_ref(&applied), false, cx);
+                        this.follow_applied(std::slice::from_ref(&applied), false, cx);
                         analytics::ops_applied(
                             std::slice::from_ref(&applied),
                             ev::OpSource::Single,
@@ -926,7 +926,7 @@ impl Workspace {
                 });
                 match result {
                     Ok(()) => {
-                        this.sync_folder_icons(&batch, true, cx);
+                        this.follow_applied(&batch, true, cx);
                         let label = if batch.len() == 1 {
                             batch[0].describe()
                         } else {

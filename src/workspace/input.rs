@@ -49,6 +49,10 @@ impl Workspace {
                 self.commit_tag_editor(window, cx);
             }
         }
+        // Enter takes the suggested folder; this is how to pick another.
+        if keystroke.key == "enter" && keystroke.modifiers.shift && self.at_just_in() {
+            self.choose_folder_for_selected(window, cx);
+        }
         // Selection/navigation now comes from the editable action registry.
     }
 

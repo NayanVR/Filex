@@ -151,7 +151,7 @@ impl Workspace {
     /// The scope a search-backed Magic request starts from.
     fn magic_scope(&self) -> Option<PathBuf> {
         match self.search_scope {
-            SearchScope::CurrentDir if !self.at_this_pc() => Some(self.cwd.clone()),
+            SearchScope::CurrentDir if !self.at_page() => Some(self.cwd.clone()),
             _ => None,
         }
     }
@@ -617,7 +617,7 @@ impl Workspace {
             AppCommand::Properties => self.properties_action(window, cx),
             AppCommand::Favorite(pin) => {
                 let cwd = self.cwd.clone();
-                if self.at_this_pc() {
+                if self.at_page() {
                     self.notice = Some("Open a folder to pin it".into());
                 } else if pin {
                     self.pin_favorite(cwd, cx);

@@ -75,12 +75,15 @@ actions!(
         OpenSelected,
         ToggleShortcuts,
         ToggleView,
+        FindFromAnywhere,
+        RevealFound,
         ZoomIn,
         ZoomOut,
         NewFolderHere,
         ToggleMagic,
         ApplyPlan,
         CopyAsPath,
+        AddToShelf,
         ShowProperties,
         MenuPrev,
         MenuNext,
@@ -113,6 +116,30 @@ struct DragItems {
 }
 
 impl DragItems {
+    /// A drag of `paths` (with whether each is a folder) that shows `lead`'s
+    /// name and icon; `None` when there is nothing to drag.
+    fn new(
+        paths: Vec<PathBuf>,
+        dirs: Vec<bool>,
+        (name, is_dir): (String, bool),
+        theme: Theme,
+    ) -> Option<Self> {
+        let label: SharedString = match paths.as_slice() {
+            [] => return None,
+            [one] => leaf(one).into(),
+            many => format!("{} items", many.len()).into(),
+        };
+        Some(Self {
+            paths,
+            dirs,
+            label,
+            is_dir,
+            name,
+            theme,
+            position: Point::default(),
+        })
+    }
+
     fn at(mut self, position: Point<Pixels>) -> Self {
         self.position = position;
         self
@@ -708,6 +735,10 @@ struct Workspace {
     /// In-flight copy/move jobs (renames and deletes are instant and
     /// never appear here).
     jobs: Vec<Job>,
+    /// Files gathered to act on together, oldest first.
+    shelf: Vec<shelf::ShelfItem>,
+    /// Files are being dragged over the window, from here or another app.
+    dragging_files: bool,
     next_job_id: u64,
     /// Open context menu, if any.
     context_menu: Option<ContextMenu>,
@@ -779,6 +810,20 @@ struct Workspace {
     recents: Recents,
     /// Where `recents` is saved; `None` keeps it for the session.
     recents_file: Option<PathBuf>,
+    /// Files that just came in, as last asked; `None` until the first answer.
+    arrivals: Option<Vec<Entry>>,
+    /// The index epoch `arrivals` answers for; `None` asks again.
+    arrivals_epoch: Option<u64>,
+    arrivals_at: std::time::Instant,
+    arrivals_task: Option<gpui::Task<()>>,
+    /// New files already put away, and where that is remembered.
+    filed: filex::just_in::Filed,
+    filed_file: Option<PathBuf>,
+    /// Where files like each other were put, and where that is remembered.
+    habits: filex::habits::Habits,
+    habits_file: Option<PathBuf>,
+    /// The folder each of `arrivals` most likely goes in, where that is clear.
+    suggested: std::collections::HashMap<PathBuf, PathBuf>,
     /// Sidecar tag index: enumeration source for the sidebar TAGS section
     /// and the `tag:` filter, and the store whose path keys our file ops
     /// migrate. Shared into background closures, which persist it.
@@ -816,6 +861,7 @@ struct Workspace {
 }
 
 mod analytics;
+mod anywhere;
 mod app;
 mod connect;
 mod delete_prompt;
@@ -826,6 +872,7 @@ mod flow_tests;
 mod folder_watch;
 mod input;
 mod integration;
+mod just_in;
 mod location;
 mod magic;
 mod menus;
@@ -848,6 +895,7 @@ mod servers;
 mod services;
 #[cfg(target_os = "macos")]
 mod share_macos;
+mod shelf;
 #[cfg(target_os = "windows")]
 mod shell_windows;
 mod shortcuts;
@@ -972,6 +1020,8 @@ impl Workspace {
                         let cwd = this.cwd.clone();
                         this.load_dir(&cwd, cx);
                     }
+                    let current = this.settings.read(cx).settings().clone();
+                    anywhere::sync(&current, cx);
                     this.apply_theme(cx);
                 }
             });
@@ -980,6 +1030,10 @@ impl Workspace {
             .as_deref()
             .map(Recents::load)
             .unwrap_or_default();
+        let beside_recents =
+            |name| (env.recents_file.as_ref()).map(|file| file.with_file_name(name));
+        let filed_file = beside_recents("filed.json");
+        let habits_file = beside_recents("habits.json");
         shortcuts::install(&settings.read(cx).settings().keyboard_shortcuts.clone(), cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
@@ -1064,6 +1118,8 @@ impl Workspace {
             conflict: None,
             prompt_return: None,
             jobs: Vec::new(),
+            shelf: Vec::new(),
+            dragging_files: false,
             next_job_id: 0,
             context_menu: None,
             menu_serial: 0,
@@ -1096,6 +1152,19 @@ impl Workspace {
             history_forward: Vec::new(),
             recents,
             recents_file: env.recents_file,
+            arrivals: None,
+            arrivals_epoch: None,
+            arrivals_at: std::time::Instant::now(),
+            arrivals_task: None,
+            filed: (filed_file.as_deref())
+                .map(filex::just_in::Filed::load)
+                .unwrap_or_default(),
+            filed_file,
+            habits: (habits_file.as_deref())
+                .map(filex::habits::Habits::load)
+                .unwrap_or_default(),
+            habits_file,
+            suggested: Default::default(),
             tags: std::sync::Arc::new(PlatformTags::load(env.tags_file)),
             drives: Vec::new(),
             search_debounce: None,

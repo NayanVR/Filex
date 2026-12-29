@@ -84,9 +84,8 @@ pub fn thumbnail_icon(
     let mut frame = div().relative().w(px(w)).h(px(h)).child(picture);
     if !card || matches!(preview, Preview::Document) {
         frame = frame.child(
-            div()
-                .absolute()
-                .size_full()
+            over_picture()
+                .debug_selector(|| "thumbnail-outline".into())
                 .rounded(radius)
                 .border_1()
                 .border_color(theme.border),
@@ -115,12 +114,17 @@ fn fitted(imagery: &RenderImage, edge: f32) -> (f32, f32) {
     (w * scale, h * scale)
 }
 
+/// A layer exactly over a preview. The insets matter: without them an
+/// absolute element keeps its place in the flow, which is below the picture.
+fn over_picture() -> gpui::Div {
+    div().absolute().inset_0()
+}
+
 /// White on a dark disc: it sits on arbitrary footage, not on the theme.
 fn play_mark(edge: f32) -> gpui::Div {
     let disc = (edge * 0.28).clamp(18., 40.);
-    div()
-        .absolute()
-        .size_full()
+    over_picture()
+        .debug_selector(|| "thumbnail-play".into())
         .flex()
         .items_center()
         .justify_center()
@@ -488,6 +492,27 @@ pub fn app_icon(theme: &Theme, edge: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the outline and the play button were drawn one picture
+    /// lower, as an empty box between two rows.
+    #[gpui::test]
+    fn marks_sit_on_the_picture_not_below_it(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        for (preview, edge, mark) in [
+            (Preview::Picture, 36., "thumbnail-outline"),
+            (Preview::Document, 100., "thumbnail-outline"),
+            (Preview::Video(None), 100., "thumbnail-play"),
+        ] {
+            let square = image::Frame::new(image::RgbaImage::new(64, 64));
+            let imagery = Arc::new(RenderImage::new(vec![square]));
+            let space = gpui::size(px(200.), px(200.));
+            cx.draw(gpui::Point::default(), space, |_, _| {
+                thumbnail_icon(&Theme::dark(), imagery, preview, edge)
+            });
+            let cell = gpui::Bounds::new(gpui::Point::default(), gpui::size(px(edge), px(edge)));
+            assert_eq!(cx.debug_bounds(mark), Some(cell), "{mark} at {edge}");
+        }
+    }
 
     #[test]
     fn every_logo_layer_renders() {
