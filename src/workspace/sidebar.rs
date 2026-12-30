@@ -123,16 +123,20 @@ impl Workspace {
         }
     }
 
-    /// Open the feedback dialog (the sidebar footer button), focusing the
-    /// message.
+    /// Open the feedback dialog (the title bar button), focusing the
+    /// message. It replaces Settings rather than stacking on it.
     pub(super) fn open_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.feedback.is_some() {
             return;
         }
+        if self.settings_open {
+            self.toggle_settings(window, cx);
+        }
         let message = cx.new(SearchInput::new);
         message.update(cx, |input, cx| {
             input.set_tab_stop();
-            input.set_placeholder("What's working, what's broken, what's missing?", cx)
+            input.set_multiline();
+            input.set_placeholder("", cx)
         });
         let dismiss = |this: &mut Self,
                        _: &gpui::Entity<SearchInput>,
@@ -217,17 +221,17 @@ impl Workspace {
     pub(super) fn render_feedback_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let draft = self.feedback.as_ref()?;
         let theme = *cx.theme();
-        let field = |input: &gpui::Entity<SearchInput>| {
-            div()
-                .w_full()
-                .px_2()
-                .py_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .text_sm()
-                .child(input.clone())
-        };
+        let field = div()
+            .w_full()
+            .h(px(132.))
+            .px_2p5()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.control_border)
+            .bg(theme.field)
+            .text_sm()
+            .child(draft.message.clone());
         Some(ui::modal::present(
             "feedback-backdrop-in",
             ui::modal::backdrop(&theme, "feedback-backdrop")
@@ -240,11 +244,9 @@ impl Workspace {
                         .child(ui::modal::title(&theme, "Send feedback"))
                         .child(ui::modal::message(
                             &theme,
-                            "Report a bug or suggest an idea. Your message, the app \
-                             version and your OS are sent. File names, paths and \
-                             email addresses are removed, so we can't reply.",
+                            "Report a bug or suggest an idea",
                         ))
-                        .child(field(&draft.message))
+                        .child(field)
                         .child(
                             ui::modal::buttons(&theme)
                                 .child(

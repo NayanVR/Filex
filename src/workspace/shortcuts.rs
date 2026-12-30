@@ -583,6 +583,16 @@ pub fn bindings(overrides: &BTreeMap<String, String>, cx: &App) -> Vec<KeyBindin
         search_input::ClearInput,
         Some("Workspace && !SearchInput && !PathInput && !Settings"),
     ));
+    // Plain Enter is a new line in a text area.
+    output.push(KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        },
+        OpenSelected,
+        Some("TextArea"),
+    ));
     let panel = Some(anywhere::KEY_CONTEXT);
     output.push(KeyBinding::new("up", MenuPrev, panel));
     output.push(KeyBinding::new("down", MenuNext, panel));
@@ -794,6 +804,20 @@ mod tests {
             actions_for("enter", contexts, &BTreeMap::new()),
             vec!["filex::SubmitPath"]
         );
+    }
+
+    #[test]
+    fn enter_types_a_line_in_a_text_area_and_the_modifier_submits() {
+        let contexts = &["Workspace Dialog", "SearchInput TextArea"];
+        let first = |chord| actions_for(chord, contexts, &BTreeMap::new())[0].clone();
+        assert_eq!(first("enter"), "search_input::Newline");
+        assert_eq!(first("up"), "search_input::Up");
+        let submit = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        assert_eq!(first(submit), "filex::OpenSelected");
     }
 
     #[test]

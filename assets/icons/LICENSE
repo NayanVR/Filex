@@ -1,7 +1,7 @@
 UI glyphs in this folder are Phosphor Icons, Regular weight
 (https://phosphoricons.com, @phosphor-icons/core 2.1.1), saved under the
 file names the app already used. panel-right.svg is sidebar-simple,
-mirrored. The caption-*.svg window buttons were drawn for Filex and are
+mirrored. feedback.svg is chat-centered with an exclamation mark. The caption-*.svg window buttons were drawn for Filex and are
 licensed with the project under MIT OR Apache-2.0.
 
 MIT License

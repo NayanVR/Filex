@@ -777,7 +777,7 @@ struct Workspace {
     preview_tags: Vec<Tag>,
     /// Open tag editor in the details panel, if any.
     tag_editor: Option<TagEditor>,
-    /// Open feedback dialog (sidebar footer button), if any.
+    /// Open feedback dialog (title bar button), if any.
     feedback: Option<FeedbackDraft>,
     /// The "Connect to Server" dialog (FIL-59), while open.
     connect: Option<connect::ConnectDialog>,

@@ -433,8 +433,7 @@ impl Workspace {
             )
     }
 
-    /// "About": the logo and running version, the welcome-tour replay and
-    /// feedback.
+    /// "About": the logo and running version, and the welcome-tour replay.
     fn render_about(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let button = |id: &'static str, label: &'static str| {
             ui::button::button(
@@ -449,13 +448,6 @@ impl Workspace {
             |this, _: &ClickEvent, window, cx| {
                 this.start_onboarding(cx);
                 window.focus(&this.focus_handle, cx);
-            },
-        ));
-        let feedback = button("send-feedback", "Send Feedback…").on_click(cx.listener(
-            |this, _: &ClickEvent, window, cx| {
-                // The dialog replaces Settings rather than stacking on it.
-                this.toggle_settings(window, cx);
-                this.open_feedback(window, cx);
             },
         ));
         div()
@@ -481,22 +473,13 @@ impl Workspace {
             )
             .child(ui::settings_pane::group(
                 theme,
-                [
-                    ui::settings_pane::action_row(
-                        theme,
-                        "Welcome tour",
-                        "See the introduction again and import pinned folders.",
-                        replay,
-                    )
-                    .into_any_element(),
-                    ui::settings_pane::action_row(
-                        theme,
-                        "Feedback",
-                        "Report a problem or suggest something.",
-                        feedback,
-                    )
-                    .into_any_element(),
-                ],
+                [ui::settings_pane::action_row(
+                    theme,
+                    "Welcome tour",
+                    "See the introduction again and import pinned folders.",
+                    replay,
+                )
+                .into_any_element()],
             ))
     }
 

@@ -1,4 +1,4 @@
-//! Single-line search input with real cursor, selection, clipboard, and
+//! Text input (one line, or a text area: `area.rs`) with real cursor, selection, clipboard, and
 //! IME support (dead keys, CJK composition) via `EntityInputHandler`.
 //!
 //! Adapted from gpui's canonical `input.rs` example — the custom element
@@ -17,9 +17,11 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+mod area;
 mod element;
 pub mod keymap;
 
+use area::{AreaElement, AreaLayout};
 use element::TextElement;
 
 actions!(
@@ -46,6 +48,11 @@ actions!(
         Cut,
         Copy,
         ClearInput,
+        Newline,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
     ]
 );
 
@@ -81,7 +88,10 @@ pub struct SearchInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
-    /// Horizontal scroll so the caret stays visible in a fixed-width box
+    /// Set in a text area: the rows it last drew.
+    area: Option<AreaLayout>,
+    /// Horizontal scroll (vertical in a text area) so the caret stays
+    /// visible in a fixed-width box
     /// once the text is longer than it. Persisted between frames so the
     /// view doesn't jump; recomputed each prepaint from the caret.
     scroll_offset: Pixels,
@@ -103,6 +113,7 @@ impl SearchInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            area: None,
             scroll_offset: px(0.),
         }
     }
@@ -268,7 +279,7 @@ impl SearchInput {
             return;
         }
         if self.selected_range.is_empty() {
-            self.select_to(0, cx);
+            self.select_to(self.line_stops().start, cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
@@ -338,11 +349,11 @@ impl SearchInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.move_to(self.line_stops().start, cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.move_to(self.line_stops().end, cx);
     }
 
     fn show_character_palette(
@@ -366,7 +377,12 @@ impl SearchInput {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
+            let text = if self.area.is_some() {
+                text.replace("\r\n", "\n")
+            } else {
+                text.replace('\n', " ")
+            };
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -443,6 +459,9 @@ impl SearchInput {
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
+        }
+        if let Some(index) = self.area_index_at(position) {
+            return index;
         }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
@@ -725,8 +744,11 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
+        if self.area.is_some() {
+            return self.area_bounds(&range, bounds);
+        }
+        let last_layout = self.last_layout.as_ref()?;
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(self.shown_offset(range.start)),
@@ -745,6 +767,9 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if let Some(index) = self.area_index_at(point) {
+            return Some(self.offset_to_utf16(index));
+        }
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
         // When empty, the shaped line holds the placeholder, not content.
@@ -758,9 +783,14 @@ impl EntityInputHandler for SearchInput {
 
 impl Render for SearchInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area = self.area.is_some();
         div()
             .flex()
-            .key_context("SearchInput")
+            .key_context(if area {
+                "SearchInput TextArea"
+            } else {
+                "SearchInput"
+            })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -789,7 +819,19 @@ impl Render for SearchInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .child(TextElement { input: cx.entity() })
+            .map(|this| {
+                if !area {
+                    return this.child(TextElement { input: cx.entity() });
+                }
+                this.h_full()
+                    .on_action(cx.listener(Self::newline))
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::select_up))
+                    .on_action(cx.listener(Self::select_down))
+                    .on_scroll(cx.listener(Self::on_scroll))
+                    .child(AreaElement { input: cx.entity() })
+            })
     }
 }
 

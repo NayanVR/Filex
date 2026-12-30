@@ -675,8 +675,19 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap_1()
-                // Feedback lives in Settings › About: an unlabelled bubble in
-                // the title bar read as chat or comments.
+                // The "!" matters: a plain bubble read as chat or comments.
+                .child(
+                    ui::top_bar::toolbar_button(
+                        &theme,
+                        "send-feedback",
+                        "icons/feedback.svg",
+                        theme.text_dim,
+                    )
+                    .tooltip(ui::tooltip::text_tooltip("Send feedback", theme))
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.open_feedback(window, cx),
+                    )),
+                )
                 .child(
                     ui::top_bar::toolbar_button(
                         &theme,

@@ -36,7 +36,8 @@ impl Workspace {
             return;
         }
         if self.feedback.is_some() {
-            // Escape cancels via the inputs' Dismissed; enter sends.
+            // Escape cancels via the input's Dismissed. Enter is a new line
+            // there, so this is Enter with nothing focused.
             if keystroke.key.as_str() == "enter" {
                 self.submit_feedback(window, cx);
             }

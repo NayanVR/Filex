@@ -279,6 +279,91 @@ fn tab_cycles_through_a_dialogs_fields_and_buttons(cx: &mut TestAppContext) {
     );
 }
 
+/// Enter makes a new line in the feedback box, the arrows move between rows
+/// (wrapped ones too), and Cmd/Ctrl+Enter sends.
+#[gpui::test]
+fn feedback_is_typed_in_a_text_area(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&[]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        shortcuts::install(&Default::default(), cx);
+        workspace.update(cx, |ws, cx| ws.open_feedback(window, cx));
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |ws, cx| {
+            let draft = ws.feedback.as_ref().unwrap();
+            draft.message.read(cx).text().to_string()
+        })
+    };
+    cx.simulate_input("one");
+    press("enter", cx);
+    cx.simulate_input("two");
+    assert_eq!(text(cx), "one\ntwo");
+    press("home", cx);
+    press("up", cx);
+    cx.simulate_input("A");
+    press("down", cx);
+    press("end", cx);
+    cx.simulate_input("B");
+    assert_eq!(text(cx), "Aone\ntwoB");
+
+    // One long paragraph: from its end, Up reaches the start row by row.
+    let long = "word ".repeat(60);
+    workspace.update(cx, |ws, cx| {
+        let draft = ws.feedback.as_ref().unwrap();
+        draft
+            .message
+            .update(cx, |input, cx| input.set_text(long.clone(), cx));
+    });
+    cx.run_until_parked();
+    press("up", cx);
+    cx.simulate_input("X");
+    let at = text(cx).find('X').unwrap();
+    assert!(at > 0 && at < long.len(), "one row up, not the edge: {at}");
+    press("home", cx);
+    for _ in 0..60 {
+        press("up", cx);
+    }
+    for _ in 0..60 {
+        press("down", cx);
+    }
+    cx.simulate_input("Z");
+    assert!(text(cx).ends_with('Z'), "Down never sticks at a wrap");
+
+    // Emptied, so that nothing is really sent: the box stays open.
+    workspace.update(cx, |ws, cx| {
+        let draft = ws.feedback.as_ref().unwrap();
+        draft.message.update(cx, |input, cx| input.set_text("", cx));
+    });
+    let send = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    press(send, cx);
+    assert_eq!(text(cx), "", "it submits rather than adding a line");
+}
+
+/// The title bar stays clickable over Settings, so feedback has to close it:
+/// an open Settings takes the keyboard first.
+#[gpui::test]
+fn feedback_replaces_open_settings(cx: &mut TestAppContext) {
+    let (_dir, home) = home(&[]);
+    let (workspace, cx) = open(&home, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.toggle_settings(window, cx);
+            ws.open_feedback(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, _| {
+        assert!(!ws.settings_open);
+        assert!(ws.feedback.is_some());
+    });
+}
+
 /// Every Settings page has something on it, and the nav offers only pages
 /// that do.
 #[gpui::test]
@@ -597,6 +682,37 @@ mod pictures {
             ));
         });
         studio.shoot("shelf-light.png".into());
+    }
+
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn feedback() {
+        let mut studio = Studio::open();
+        studio.show(|ws, window, cx| ws.open_feedback(window, cx));
+        // The dialog fades in once, on its first frames.
+        studio
+            .cx
+            .advance_clock(std::time::Duration::from_millis(500));
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            studio.show(|_, _, cx| {
+                cx.set_global(Theme::resolve(
+                    mode,
+                    WindowAppearance::Dark,
+                    AccentColor::Default,
+                ));
+            });
+            studio.shoot(format!("feedback-{mode:?}.png").to_lowercase());
+        }
+        studio.show(|ws, _, cx| {
+            let text = "Search misses files I just renamed.\n\nSteps:\n1. Rename a file \
+                        in a synced folder and search for the new name straight away\n\
+                        2. Nothing\n3. Wait\n4. It shows up";
+            let draft = ws.feedback.as_ref().unwrap();
+            draft
+                .message
+                .update(cx, |input, cx| input.set_text(text, cx));
+        });
+        studio.shoot("feedback-typed.png".into());
     }
 
     #[test]

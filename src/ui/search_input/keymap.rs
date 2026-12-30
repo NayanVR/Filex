@@ -10,6 +10,7 @@ pub fn bind_keys(cx: &mut App) {
 /// Standard text editing bindings shared by all editable fields.
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     const CTX: Option<&str> = Some("SearchInput");
+    const AREA: Option<&str> = Some("TextArea");
     vec![
         gpui::KeyBinding::new("backspace", Backspace, CTX),
         gpui::KeyBinding::new("delete", Delete, CTX),
@@ -24,6 +25,12 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("shift-right", SelectRight, CTX),
         gpui::KeyBinding::new("home", Home, CTX),
         gpui::KeyBinding::new("end", End, CTX),
+        gpui::KeyBinding::new("enter", Newline, AREA),
+        gpui::KeyBinding::new("shift-enter", Newline, AREA),
+        gpui::KeyBinding::new("up", Up, AREA),
+        gpui::KeyBinding::new("down", Down, AREA),
+        gpui::KeyBinding::new("shift-up", SelectUp, AREA),
+        gpui::KeyBinding::new("shift-down", SelectDown, AREA),
     ]
     .into_iter()
     .chain(platform_key_bindings(CTX))

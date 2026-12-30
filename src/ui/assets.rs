@@ -56,6 +56,7 @@ const ICONS: &[(&str, &[u8])] = &[
     // File-type marks.
     icon!("folder"),
     icon!("tag"),
+    icon!("feedback"),
     icon!("arrow-right"),
     icon!("image"),
     icon!("film"),
